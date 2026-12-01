@@ -83,6 +83,9 @@ def validate_groups(groups, cluster, expected=False):
             key = (component, normalized)
             if key in result and result[key] != item:
                 raise ValueError('conflicting labels for the same target')
+            for existing_comp, existing_addr in result:
+                if existing_addr == normalized and existing_comp != component:
+                    raise ValueError('duplicate target address across components')
             result[key] = item
     return [result[key] for key in sorted(result)]
 
@@ -207,7 +210,10 @@ class Discovery:
                     mounts = [row['location']] if component == 'mds' else [row]
                 for mount in mounts:
                     host = mount.get('host') if component == 'mds' else mount.get('ip')
-                    address = endpoint(host, mount.get('port'))
+                    port = mount.get('port')
+                    if isinstance(port, bool) or not isinstance(port, int) or not 0 < port <= 65535:
+                        raise ValueError('invalid target port')
+                    address = endpoint(host, port)
                     labels = dict(cluster=self.cluster, component=component,
                                   job=JOBS[component], node=target_host(address))
                     known = self.identities.get(address)
@@ -276,13 +282,14 @@ class Discovery:
                 ('discovery_last_success_timestamp_seconds', 'Last successful discovery Unix time; zero means never.', lambda c, s: s.get('last_success', 0)),
                 ('discovery_stale', 'Latest discovery failed or snapshot expired.', lambda c, s: int(not s.get('success', False) or now-s.get('last_success', 0) > self.retention)),
                 ('discovery_targets', 'Targets in the last published file.', lambda c, s: len(self.published[c])),
-                ('expected_targets', 'Targets in independent expected inventory.', lambda c, s: sum(g['labels']['component'] == c for g in self.expected)),
+                ('discovery_retained_targets', 'Targets retained from a stale snapshot while discovery is failing.', lambda c, s: 0 if s.get('success', False) else len(self.published[c])),
+                ('expected_targets', 'Targets in discovery copy of expected inventory.', lambda c, s: sum(g['labels']['component'] == c for g in self.expected)),
             ]
             for name, help_text, fn in fields:
                 emit(name, help_text, 'gauge', [(dict(base, component=c), fn(c, self.state.get(c, {}))) for c in COMMANDS])
             emit('discovery_errors_total', 'Failed attempts by bounded reason.', 'counter',
                  [(dict(base, component=c, reason=r), self.state.get(c, {}).get('errors', {}).get(r, 0)) for c in COMMANDS for r in REASONS])
-            emit('expected_target_info', 'Operator expected target independent of discovery and availability.', 'gauge',
+            emit('discovery_expected_target_info', 'Expected target seen by discovery inventory copy; authoritative inventory comes from state_exporter.', 'gauge',
                  [(dict({k: v for k, v in g['labels'].items() if k != 'job'}, target=g['targets'][0]), 1) for g in self.expected])
         return '\n'.join(lines) + '\n'
 

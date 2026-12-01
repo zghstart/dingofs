@@ -26,6 +26,7 @@ target_link_libraries(blockcache_node
     blockcache_object
     blockcache_store
     blockcache_flags
+    dingofs_metrics
     PROTO_OBJS
     gflags::gflags
     glog::glog

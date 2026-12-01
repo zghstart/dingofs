@@ -22,21 +22,29 @@
 #include "blockcache/common/block_handle.h"
 #include "blockcache/core/reactor/coroutine.h"
 #include "blockcache/store/cache_store.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/status.h"
 
 namespace dingofs {
 namespace blockcache {
 
 struct PutOption {
+  struct Stats {
+    metrics::ReadTier selected_tier{metrics::ReadTier::kNone};
+  };
+
   bool stage = false;
+  Stats* stats = nullptr;
 };
 
 struct GetOption {
   struct Stats {
     bool hit = false;
+    metrics::ReadTier selected_tier{metrics::ReadTier::kNone};
   };
 
   bool retrieve_storage = true;
+  metrics::ReadTraffic traffic{metrics::ReadTraffic::kForeground};
   Stats* stats = nullptr;
 };
 

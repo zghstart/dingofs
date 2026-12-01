@@ -30,6 +30,10 @@
 #include "blockcache/core/reactor/reactor.h"
 #include "blockcache/core/runtime/bootstrap.h"
 #include "blockcache/core/runtime/smp.h"
+#include "common/metrics/obs_metrics.h"
+#include "common/metrics/prom_registry.h"
+
+#include <mutex>
 
 namespace dingofs {
 namespace blockcache {
@@ -251,6 +255,17 @@ void ExposeMetrics() {
       ExposeDisk(&slots);
     }
   }
+
+  static std::once_flag reactor_collector_once;
+  std::call_once(reactor_collector_once, []() {
+    metrics::PromRegistry::Instance().RegisterCollector([]() {
+      for (const auto& snap : SnapshotAllReactors()) {
+        metrics::UpdateReactorShardMetrics(
+            snap.shard, static_cast<double>(snap.idle_ns) / 1e9, snap.sleeps,
+            snap.pending_tasks);
+      }
+    });
+  });
 }
 
 void HideMetrics() {

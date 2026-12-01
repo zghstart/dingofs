@@ -60,6 +60,7 @@ class TaskQueue {
   }
 
   bool empty() const { return queue_.empty(); }
+  size_t size() const { return queue_.size(); }
 
  private:
   CircularBuffer<Task*> queue_;
@@ -123,6 +124,15 @@ struct ReactorStats {
   uint64_t sleeps = 0;
   uint64_t idle_ns = 0;
 };
+
+struct ReactorShardSnapshot {
+  unsigned shard = 0;
+  uint64_t sleeps = 0;
+  uint64_t idle_ns = 0;
+  uint64_t pending_tasks = 0;
+};
+
+std::vector<ReactorShardSnapshot> SnapshotAllReactors();
 
 class Reactor {
  public:

@@ -320,8 +320,12 @@ Status RadosAccesser::Get(const std::string& key, std::string* data) {
 }
 
 // TODO: transfer rc to Status
-Status RadosAccesser::Range(const std::string& key, off_t offset, size_t length,
-                            char* buffer) {
+Status RadosAccesser::RangeWithActual(const std::string& key, off_t offset,
+                                      size_t length, char* buffer,
+                                      size_t* actual_len) {
+  if (actual_len != nullptr) {
+    *actual_len = 0;
+  }
   return ExecuteSyncOp(key, [&](rados_ioctx_t ioctx) {
     int err = rados_read(ioctx, key.c_str(), buffer, length, offset);
     if (err < 0) {
@@ -334,8 +338,17 @@ Status RadosAccesser::Range(const std::string& key, off_t offset, size_t length,
         return Status::IoError("Failed to read object");
       }
     }
+    if (actual_len != nullptr) {
+      *actual_len = static_cast<size_t>(err);
+    }
     return Status::OK();
   });
+}
+
+Status RadosAccesser::Range(const std::string& key, off_t offset, size_t length,
+                            char* buffer) {
+  size_t actual_len = 0;
+  return RangeWithActual(key, offset, length, buffer, &actual_len);
 }
 
 Status RadosAccesser::Stat(const std::string& key, BlockStat* stat) {

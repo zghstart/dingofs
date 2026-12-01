@@ -16,9 +16,11 @@
 #define DINGOFS_MDS_SERVICE_HELPER_H_
 
 #include <cstdint>
+#include <type_traits>
 
 #include "brpc/closure_guard.h"
 #include "common/logging.h"
+#include "common/metrics/obs_metrics.h"
 #include "dingofs/error.pb.h"
 #include "dingofs/mds.pb.h"
 #include "fmt/core.h"
@@ -87,6 +89,23 @@ class ServiceClosure : public TraceClosure {
   U* response_;
 };
 
+template <typename T, typename = void>
+struct HasFsId : std::false_type {};
+
+template <typename T>
+struct HasFsId<T, std::void_t<decltype(std::declval<const T&>().fs_id())>>
+    : std::true_type {};
+
+template <typename T>
+inline int64_t ExtractMdsFsId(const T* req) {
+  if constexpr (HasFsId<T>::value) {
+    return req != nullptr ? static_cast<int64_t>(req->fs_id()) : -1;
+  } else {
+    (void)req;
+    return -1;
+  }
+}
+
 template <typename T, typename U>
 void ServiceClosure<T, U>::Run() {
   std::unique_ptr<ServiceClosure<T, U>> self_guard(this);
@@ -97,6 +116,11 @@ void ServiceClosure<T, U>::Run() {
   auto* mut_time = response_->mutable_info()->mutable_time();
   mut_time->set_total_time_us(elapsed_time_us);
   mut_time->set_queue_wait_time_us(queue_wait_time_us);
+
+  metrics::RecordMdsRpc(method_name_,
+                        static_cast<int>(response_->error().errcode()),
+                        elapsed_time_us, queue_wait_time_us,
+                        ExtractMdsFsId(request_));
 
   if (response_->error().errcode() != 0) {
     if (response_->error().errcode() != pb::error::ENOT_FOUND || method_name_ != "Lookup") {

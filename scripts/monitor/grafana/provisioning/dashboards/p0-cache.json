@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-cache",
-  "title": "DingoFS / Cache",
+  "title": "DingoFS 5.3 / Cache & Reactor",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**分级缓存唯一最终读来源、提交限流排队、熔断器状态与 Reactor Shard 健康**。严格按 `role=\"client\"` 与 `role=\"cache\"` 拆分，避免客户端内嵌 BlockCache 与远端缓存节点重复计数。"
       },
       "gridPos": {
         "x": 0,
@@ -85,23 +99,23 @@
       "id": 1
     },
     {
-      "title": "Remote tier conditional hit ratio",
+      "title": "Client Embedded BlockCache Final Read Decisions",
       "type": "timeseries",
-      "description": "Same tier and time window. This is not the global origin miss ratio.",
+      "description": "Unique decision per TierCache::Get call on client side.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_remote_cache_hit_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) / (rate(dingofs_remote_cache_hit_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) + rate(dingofs_remote_cache_miss_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum by (traffic, selected_tier, result) (rate(dingofs_cache_read_decisions_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",role=\"client\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{traffic}} -> {{selected_tier}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -121,23 +135,23 @@
       }
     },
     {
-      "title": "Disk used bytes",
+      "title": "Remote Cache Server Read Decisions",
       "type": "timeseries",
-      "description": "",
+      "description": "Cache node servicing role separated strictly from client role.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "{__name__=~\"dingofs_disk_cache_[0-9]+_used_bytes\",cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "sum by (traffic, selected_tier, result) (rate(dingofs_cache_read_decisions_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",role=\"cache\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} {{__name__}}"
+          "legendFormat": "cache -> {{selected_tier}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -157,7 +171,7 @@
       }
     },
     {
-      "title": "Disk full flags",
+      "title": "BlockCache Submit Throttle Wait P50 / P99",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -166,14 +180,19 @@
       },
       "targets": [
         {
-          "expr": "{__name__=~\"dingofs_disk_cache_[0-9]+_(stage|cache)_full\",cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "histogram_quantile(0.5, sum by (instance, le) (rate(dingofs_cache_submit_wait_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])))",
           "refId": "A",
-          "legendFormat": "{{instance}} {{__name__}}"
+          "legendFormat": "{{instance}} P50"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (instance, le) (rate(dingofs_cache_submit_wait_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "{{instance}} P99"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bool",
+          "unit": "s",
           "noValue": "N/A"
         },
         "overrides": []
@@ -193,23 +212,28 @@
       }
     },
     {
-      "title": "Disk health states",
+      "title": "BlockCache Admission Rejections & Circuit Trips",
       "type": "timeseries",
-      "description": "All fixed states are emitted as one-hot values. Missing or failed samples become unknown using disk identities retained for five minutes, then N/A.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "dingofs_cache_health_state{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "sum by (instance, reason) (rate(dingofs_cache_admission_rejected_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} disk={{disk}} {{state}}"
+          "legendFormat": "{{instance}} reject={{reason}}"
+        },
+        {
+          "expr": "sum by (instance) (rate(dingofs_cache_circuit_trips_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "{{instance}} circuit_trips"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -229,7 +253,7 @@
       }
     },
     {
-      "title": "Disk running states",
+      "title": "Remote Circuit Breaker Node States",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -238,9 +262,9 @@
       },
       "targets": [
         {
-          "expr": "dingofs_cache_running_state{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "dingofs_cache_circuit_nodes{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}} disk={{disk}} {{state}}"
+          "legendFormat": "{{instance}} {{state}}"
         }
       ],
       "fieldConfig": {
@@ -265,23 +289,23 @@
       }
     },
     {
-      "title": "Remote tier bytes from one canonical alias",
+      "title": "Cache Disk Health States (A5 Fixed 4-Label Join)",
       "type": "timeseries",
-      "description": "remote_node_group compatibility alias is excluded to prevent double counting.",
+      "description": "Joined on (cluster, job, instance, disk) to eliminate duplicate normal/unknown states.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_remote_cache_cluster_range_total_bytes{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "dingofs_cache_health_state{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{instance}} disk={{disk}} {{state}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "short",
           "noValue": "N/A"
         },
         "overrides": []
@@ -299,6 +323,159 @@
         "w": 12,
         "h": 9
       }
+    },
+    {
+      "title": "Reactor Per-Shard Idle Rate (1 = 100% idle)",
+      "type": "timeseries",
+      "description": "Owner-written relaxed atomic idle counters collected non-blockingly.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "rate(dingofs_cache_reactor_idle_seconds_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "A",
+          "legendFormat": "{{instance}} shard={{shard}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Reactor Per-Shard Sleeps & Pending Tasks",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "rate(dingofs_cache_reactor_sleeps_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "A",
+          "legendFormat": "{{instance}} shard={{shard}} sleeps/s"
+        },
+        {
+          "expr": "dingofs_cache_reactor_pending_tasks{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
+          "refId": "B",
+          "legendFormat": "{{instance}} shard={{shard}} pending"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Local Disk Cache Used Bytes & Full Flags",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"dingofs_disk_cache_[0-9]+_used_bytes\",cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}} {{__name__}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Remote Cache Conditional Hit Ratio",
+      "type": "timeseries",
+      "description": "Conditional remote cache hit ratio during remote lookups.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "rate(dingofs_remote_cache_hit_count{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]) / clamp_min(rate(dingofs_remote_cache_hit_count{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]) + rate(dingofs_remote_cache_miss_count{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]), 1e-6)",
+          "refId": "A",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 11,
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 9
+      }
     }
   ],
   "links": [
@@ -310,42 +487,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

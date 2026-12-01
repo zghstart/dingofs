@@ -50,6 +50,7 @@ class CircularBuffer {
   }
 
   bool empty() const { return begin_ == end_; }
+  uint64_t size() const { return end_ - begin_; }
 
  private:
   [[gnu::cold, gnu::noinline]] void Grow() {

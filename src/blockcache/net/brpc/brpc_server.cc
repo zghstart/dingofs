@@ -51,6 +51,14 @@ void BrpcServer::AddService(
   services_.push_back(std::move(service));
 }
 
+void BrpcServer::AddRestfulService(
+    std::unique_ptr<google::protobuf::Service> service,
+    std::string restful_mappings) {
+  CHECK(!started_) << "AddRestfulService after Start()";
+  restful_services_.emplace_back(std::move(service),
+                                 std::move(restful_mappings));
+}
+
 Status BrpcServer::Start() {
   CHECK(!started_) << "BrpcServer already started";
 
@@ -60,6 +68,14 @@ Status BrpcServer::Start() {
         0) {
       return Status::Internal("Fail to add the service " +
                               service->GetDescriptor()->full_name());
+    }
+  }
+  for (const auto& entry : restful_services_) {
+    if (server_->AddService(entry.first.get(),
+                            ::brpc::SERVER_DOESNT_OWN_SERVICE,
+                            entry.second) != 0) {
+      return Status::Internal("Fail to add restful service " +
+                              entry.first->GetDescriptor()->full_name());
     }
   }
 

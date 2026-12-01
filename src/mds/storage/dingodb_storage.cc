@@ -23,6 +23,7 @@
 #include "brpc/reloadable_flags.h"
 #include "common/helper.h"
 #include "common/logging.h"
+#include "common/metrics/obs_metrics.h"
 #include "dingofs/error.pb.h"
 #include "fmt/format.h"
 #include "glog/logging.h"
@@ -493,11 +494,22 @@ Status DingodbTxn::Commit() {
   });
 
   auto status = txn_->Commit();
+  const uint64_t elapsed_us = utils::TimestampUs() - start_time;
   if (!status.ok()) {
     Rollback();
-    return TransformStatus(status);
+    Status transformed = TransformStatus(status);
+    const bool conflict =
+        transformed.error_code() == pb::error::ESTORE_MAYBE_RETRY ||
+        transformed.error_code() == pb::error::ESTORE_TXN_WRITE_CONFLICT ||
+        transformed.error_code() == pb::error::ESTORE_TXN_LOCK_CONFLICT ||
+        transformed.error_code() == pb::error::ESTORE_TXN_MEM_LOCK_CONFLICT;
+    metrics::RecordMetastoreTxn("dingodb", false, conflict, elapsed_us);
+    metrics::RecordMetastoreLogical("dingodb", "commit", false);
+    return transformed;
   }
 
+  metrics::RecordMetastoreTxn("dingodb", true, false, elapsed_us);
+  metrics::RecordMetastoreLogical("dingodb", "commit", true);
   return Status::OK();
 }
 

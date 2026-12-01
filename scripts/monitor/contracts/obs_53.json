@@ -1,0 +1,116 @@
+{
+  "schema_version": 2,
+  "phase": "5.3",
+  "p0_audit_fixes": ["A1", "A2", "A3", "A4", "A5"],
+  "endpoints": ["/metrics", "/obs/client_detail", "/brpc_metrics", "/vars"],
+  "identity": {
+    "target_labels": ["cluster", "component", "node", "job"],
+    "client_fs_id": "Verified mount-discovery fs_id",
+    "forbidden_prometheus_labels": ["uid", "pid", "tid", "path", "inode", "fd", "request_id", "trace_id", "error_message"],
+    "on_demand_detail_endpoint": "/obs/client_detail"
+  },
+  "families": [
+    {
+      "name": "dingofs_build_info",
+      "type": "gauge",
+      "labels": ["component", "version", "git_commit"],
+      "boundary": "Static build identity per process"
+    },
+    {
+      "name": "dingofs_capability_info",
+      "type": "gauge",
+      "labels": ["component", "capability", "status"],
+      "boundary": "Explicit support declaration; single-node unavailable hardware/SDK metrics report unsupported"
+    },
+    {
+      "name": "dingofs_client_op_total",
+      "type": "counter",
+      "labels": ["op", "result"],
+      "boundary": "VFS user operations driven by Status::ok(); probe & handover statfs wakeups excluded"
+    },
+    {
+      "name": "dingofs_client_op_errors_total",
+      "type": "counter",
+      "labels": ["op", "code"],
+      "boundary": "Failed VFS user operations by bounded POSIX/Dingo error code including early returns"
+    },
+    {
+      "name": "dingofs_client_op_latency_seconds",
+      "type": "histogram",
+      "labels": ["op", "result"],
+      "boundary": "Cluster-aggregatable VFS latency histogram"
+    },
+    {
+      "name": "dingofs_client_write_stage_duration_seconds",
+      "type": "histogram",
+      "labels": ["stage", "result"],
+      "boundary": "Four-stage write breakdown: user_write, block_upload, meta_commit, fsync_barrier"
+    },
+    {
+      "name": "dingofs_client_oldest_upload_age_seconds",
+      "type": "gauge",
+      "labels": ["generation"],
+      "boundary": "Oldest inflight async block upload age tagged by process generation"
+    },
+    {
+      "name": "dingofs_cache_read_decisions_total",
+      "type": "counter",
+      "labels": ["role", "traffic", "selected_tier", "result"],
+      "boundary": "Exactly one final winning tier decision per TierCache::Get call"
+    },
+    {
+      "name": "dingofs_flow_bytes_total",
+      "type": "counter",
+      "labels": ["src_component", "dst_tier", "traffic", "direction"],
+      "boundary": "Measured single-side client flow across storage tiers without double counting"
+    },
+    {
+      "name": "dingofs_store_logical_requests_total",
+      "type": "counter",
+      "labels": ["op", "result"],
+      "boundary": "Logical ObjectStorage completion above retry loop"
+    },
+    {
+      "name": "dingofs_store_attempts_total",
+      "type": "counter",
+      "labels": ["op", "result"],
+      "boundary": "Backend BlockAccesser attempts executed; short-read bytes counted accurately"
+    },
+    {
+      "name": "dingofs_mds_rpc_total",
+      "type": "counter",
+      "labels": ["method", "result"],
+      "boundary": "All 73 MDS RPC methods; expected ENOT_FOUND classified separately from errors"
+    },
+    {
+      "name": "dingofs_mds_fs_op_total",
+      "type": "counter",
+      "labels": ["fs_id", "op_group", "result"],
+      "boundary": "Per-filesystem hot-path MDS operations"
+    },
+    {
+      "name": "dingofs_metastore_txn_attempts_total",
+      "type": "counter",
+      "labels": ["engine", "result"],
+      "boundary": "Metastore KV transaction commit attempts, conflicts, and latency"
+    },
+    {
+      "name": "dingofs_fs_quota_usage_ratio",
+      "type": "gauge",
+      "labels": ["cluster", "fs_id", "fs_name"],
+      "boundary": "Single authoritative FS quota utilization from state_exporter"
+    },
+    {
+      "name": "dingofs_dir_used_bytes",
+      "type": "gauge",
+      "labels": ["cluster", "fs_id", "dir", "source"],
+      "boundary": "Bounded directory capacity summary from dirstats or bounded walk"
+    },
+    {
+      "name": "dingofs_probe_success",
+      "type": "gauge",
+      "labels": ["cluster", "fs_id", "step"],
+      "boundary": "Isolated synthetic create/write/fsync/read/verify business SLI probe"
+    }
+  ]
+}

@@ -20,11 +20,31 @@
 #include <gflags/gflags.h>
 
 #include <algorithm>
+#include <atomic>
 
 #include "blockcache/utils/time.h"
+#include "common/metrics/obs_metrics.h"
 
 namespace dingofs {
 namespace blockcache {
+
+namespace {
+
+std::atomic<int64_t> g_closed_nodes{0};
+std::atomic<int64_t> g_open_nodes{0};
+std::atomic<int64_t> g_half_open_nodes{0};
+
+void PublishBreakerCounts() {
+  int64_t c = std::max<int64_t>(0, g_closed_nodes.load(std::memory_order_relaxed));
+  int64_t o = std::max<int64_t>(0, g_open_nodes.load(std::memory_order_relaxed));
+  int64_t h =
+      std::max<int64_t>(0, g_half_open_nodes.load(std::memory_order_relaxed));
+  metrics::UpdateCircuitNodeStates(static_cast<uint64_t>(c),
+                                   static_cast<uint64_t>(o),
+                                   static_cast<uint64_t>(h));
+}
+
+}  // namespace
 
 DEFINE_uint32(remote_breaker_failures, 8, "errors that isolate a cache node");
 DEFINE_validator(remote_breaker_failures, brpc::PassValidate);
@@ -32,6 +52,26 @@ DEFINE_uint32(remote_breaker_open_ms, 1000, "first isolation window");
 DEFINE_validator(remote_breaker_open_ms, brpc::PassValidate);
 DEFINE_uint32(remote_breaker_max_open_ms, 30000, "isolation window ceiling");
 DEFINE_validator(remote_breaker_max_open_ms, brpc::PassValidate);
+
+CircuitBreaker::CircuitBreaker() {
+  g_closed_nodes.fetch_add(1, std::memory_order_relaxed);
+  PublishBreakerCounts();
+}
+
+CircuitBreaker::~CircuitBreaker() {
+  switch (state_) {
+    case State::kClosed:
+      g_closed_nodes.fetch_sub(1, std::memory_order_relaxed);
+      break;
+    case State::kOpen:
+      g_open_nodes.fetch_sub(1, std::memory_order_relaxed);
+      break;
+    case State::kHalfOpen:
+      g_half_open_nodes.fetch_sub(1, std::memory_order_relaxed);
+      break;
+  }
+  PublishBreakerCounts();
+}
 
 bool CircuitBreaker::AllowRequest() {
   switch (state_) {
@@ -42,8 +82,11 @@ bool CircuitBreaker::AllowRequest() {
       if (CachedTimestampNs() < open_until_ns_) {
         return false;
       }
+      g_open_nodes.fetch_sub(1, std::memory_order_relaxed);
+      g_half_open_nodes.fetch_add(1, std::memory_order_relaxed);
       state_ = State::kHalfOpen;
       probing_ = true;
+      PublishBreakerCounts();
       return true;
 
     case State::kHalfOpen:
@@ -62,8 +105,11 @@ void CircuitBreaker::OnCallEnd(const Status& status) {
   if (status.ok()) {
     failures_ = 0;
     if (state_ == State::kHalfOpen) {
+      g_half_open_nodes.fetch_sub(1, std::memory_order_relaxed);
+      g_closed_nodes.fetch_add(1, std::memory_order_relaxed);
       state_ = State::kClosed;
       open_ms_ = 0;
+      PublishBreakerCounts();
     }
     return;
   } else if (status.IsNotFound() || status.IsNotSupport()) {
@@ -87,6 +133,13 @@ void CircuitBreaker::OnCallEnd(const Status& status) {
 }
 
 void CircuitBreaker::Trip() {
+  if (state_ == State::kClosed) {
+    g_closed_nodes.fetch_sub(1, std::memory_order_relaxed);
+    g_open_nodes.fetch_add(1, std::memory_order_relaxed);
+  } else if (state_ == State::kHalfOpen) {
+    g_half_open_nodes.fetch_sub(1, std::memory_order_relaxed);
+    g_open_nodes.fetch_add(1, std::memory_order_relaxed);
+  }
   state_ = State::kOpen;
   if (open_ms_ == 0) {
     open_ms_ = FLAGS_remote_breaker_open_ms;
@@ -97,6 +150,8 @@ void CircuitBreaker::Trip() {
   open_until_ns_ = CachedTimestampNs() + (open_ms_ * kNsPerMs);
   failures_ = 0;
   probing_ = false;
+  metrics::RecordCircuitTrip();
+  PublishBreakerCounts();
 }
 
 }  // namespace blockcache

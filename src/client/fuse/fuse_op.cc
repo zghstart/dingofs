@@ -1116,8 +1116,12 @@ void FuseOpStatFs(fuse_req_t req, fuse_ino_t ino) {
 
   VLOG(1) << fmt::format("FuseOpStatFs ctx({}) ino({})", ctx.ToString(), ino);
 
-  struct statvfs statfs;
+  const bool is_handover_wakeup =
+      UpgradeStateStore::GetInstance().GetFuseState() ==
+          dingofs::client::fuse::FuseUpgradeState::kFuseUpgradeOld &&
+      ctx.pid == ::getpid();
+
   dingofs::client::vfs::FsStat vfs_stat;
-  Status s = g_client_session->StatFs(ctx, ino, &vfs_stat);
+  Status s = g_client_session->StatFs(ctx, ino, &vfs_stat, is_handover_wakeup);
   s.ok() ? ReplyStatfs(req, vfs_stat) : ReplyError(req, s);
 }

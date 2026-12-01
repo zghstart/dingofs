@@ -122,13 +122,27 @@ struct VFSRWMetricGuard {
 struct ClientOpMetricGuard {
   explicit ClientOpMetricGuard(std::list<metrics::OpMetric*> metric_list,
                                bool enable = true)
-      : metric_list_(metric_list),
-        enable_(enable),
-        start_(butil::cpuwide_time_us()) {
+      : metric_list_(std::move(metric_list)),
+        start_(butil::cpuwide_time_us()),
+        enable_(enable) {
     if (!enable_) {
       return;
     }
-    for (auto& metric : metric_list) {
+    for (auto& metric : metric_list_) {
+      metric->inflightOpNum << 1;
+    }
+  }
+
+  ClientOpMetricGuard(std::list<metrics::OpMetric*> metric_list,
+                      const Status* status, bool enable = true)
+      : metric_list_(std::move(metric_list)),
+        status_(status),
+        start_(butil::cpuwide_time_us()),
+        enable_(enable) {
+    if (!enable_) {
+      return;
+    }
+    for (auto& metric : metric_list_) {
       metric->inflightOpNum << 1;
     }
   }
@@ -137,9 +151,10 @@ struct ClientOpMetricGuard {
     if (!enable_) {
       return;
     }
+    const bool succeeded = op_ok_ && (status_ == nullptr || status_->ok());
     for (auto& metric : metric_list_) {
       metric->inflightOpNum << -1;
-      if (op_ok_) {
+      if (succeeded) {
         metric->qpsTotal << 1;
         auto duration = butil::cpuwide_time_us() - start_;
         metric->latency << duration;
@@ -154,6 +169,7 @@ struct ClientOpMetricGuard {
 
   bool op_ok_{true};
   std::list<metrics::OpMetric*> metric_list_;
+  const Status* status_{nullptr};
   uint64_t start_;
   bool enable_;
 };

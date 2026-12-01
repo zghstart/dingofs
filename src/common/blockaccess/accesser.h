@@ -53,6 +53,16 @@ class Accesser {
   virtual Status Range(const std::string& key, off_t offset, size_t length,
                        char* buffer) = 0;
 
+  virtual Status RangeWithActual(const std::string& key, off_t offset,
+                                 size_t length, char* buffer,
+                                 size_t* actual_len) {
+    Status s = Range(key, offset, length, buffer);
+    if (actual_len != nullptr) {
+      *actual_len = s.ok() ? length : 0;
+    }
+    return s;
+  }
+
   virtual void AsyncGet(const std::string& key,
                         std::shared_ptr<GetObjectAsyncContext> context) = 0;
 

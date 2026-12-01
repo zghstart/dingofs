@@ -22,6 +22,7 @@ target_link_libraries(vfs_block_store
     blockcache_api
     blockcache_object
     blockcache_common
+    dingofs_metrics
     fmt::fmt
     glog::glog
 )

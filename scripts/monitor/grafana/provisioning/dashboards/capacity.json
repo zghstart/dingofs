@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-capacity",
-  "title": "DingoFS / Capacity and Quota",
+  "title": "DingoFS 5.3 / Capacity, Quota & Dirstats",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**容量与配额全景 [P1+P2]（A2 口径澄清）**。严格区分四层空间：(1) 单一权威 FS 逻辑用量与配额；(2) 基于 `dirstats` / 有界目录汇总的热点目录容量分布 [P2]；(3) BlockCache 配置配额上限（Configured Cache Quota）；(4) 宿主机物理磁盘空间。"
       },
       "gridPos": {
         "x": 0,
@@ -85,20 +99,23 @@
       "id": 1
     },
     {
-      "title": "Per-instance quota used bytes",
-      "type": "table",
-      "description": "Replica snapshots: never sum replicas or claim owner freshness.",
+      "title": "Authoritative FS Byte Quota vs Used (Single Source)",
+      "type": "timeseries",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "{__name__=~\"fs_quota_.*_used_bytes\",cluster=~\"$cluster\",instance=~\"$instance\",component=\"mds\"}",
+          "expr": "max by (fs_id, fs_name) (dingofs_fs_used_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
           "refId": "A",
-          "legendFormat": "{{instance}}",
-          "instant": true,
-          "format": "table"
+          "legendFormat": "{{fs_name}} used"
+        },
+        {
+          "expr": "max by (fs_id, fs_name) (dingofs_fs_quota_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
+          "refId": "B",
+          "legendFormat": "{{fs_name}} quota"
         }
       ],
       "fieldConfig": {
@@ -123,26 +140,26 @@
       }
     },
     {
-      "title": "Per-instance quota max bytes",
-      "type": "table",
-      "description": "Zero/unlimited is not a finite quota; no utilization ratio is derived.",
+      "title": "Authoritative FS Quota Utilization Ratio",
+      "type": "timeseries",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "{__name__=~\"fs_quota_.*_max_bytes\",cluster=~\"$cluster\",instance=~\"$instance\",component=\"mds\"}",
+          "expr": "max by (fs_id, fs_name) (dingofs_fs_quota_usage_ratio{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
           "refId": "A",
-          "legendFormat": "{{instance}}",
-          "instant": true,
-          "format": "table"
+          "legendFormat": "{{fs_name}} (fs={{fs_id}})"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
-          "noValue": "N/A"
+          "unit": "percentunit",
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
@@ -161,16 +178,16 @@
       }
     },
     {
-      "title": "Per-instance used inodes",
+      "title": "Authoritative FS Quota & Inodes Table",
       "type": "table",
-      "description": "",
+      "description": "Authoritative snapshot from state_exporter.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "{__name__=~\"fs_quota_.*_used_inodes\",cluster=~\"$cluster\",instance=~\"$instance\",component=\"mds\"}",
+          "expr": "dingofs_fs_used_inodes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
           "refId": "A",
           "legendFormat": "{{instance}}",
           "instant": true,
@@ -185,10 +202,7 @@
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
+        "showHeader": true
       },
       "id": 4,
       "gridPos": {
@@ -199,16 +213,89 @@
       }
     },
     {
-      "title": "Local cache physical capacity",
-      "type": "timeseries",
-      "description": "Cache physical space is distinct from logical FS quota and object storage capacity.",
+      "title": "Top Directory Capacity [P2 dirstats / walk]",
+      "type": "barchart",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "{__name__=~\"dingofs_disk_cache_[0-9]+_capacity\",cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "topk(15, max by (dir, source) (dingofs_dir_used_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}))",
+          "refId": "A",
+          "legendFormat": "{{dir}} ({{source}})",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Tracked Directories Detail Table [P2]",
+      "type": "table",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_dir_used_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Configured Cache Tier Quota (Not Physical Disk)",
+      "type": "timeseries",
+      "description": "Configured cache_size_mb quota ceiling per shard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "{__name__=~\"dingofs_disk_cache_[0-9]+_capacity\",cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
           "legendFormat": "{{instance}} {{__name__}}"
         }
@@ -226,10 +313,51 @@
           "placement": "bottom"
         }
       },
-      "id": 5,
+      "id": 7,
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Host Physical Filesystem Available vs Total",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "node_filesystem_avail_bytes{cluster=~\"$cluster\",node=~\"$node\",job=\"dingofs-node\",fstype!~\"tmpfs|overlay|squashfs|nsfs\"}",
+          "refId": "A",
+          "legendFormat": "{{node}} {{mountpoint}} avail"
+        },
+        {
+          "expr": "node_filesystem_size_bytes{cluster=~\"$cluster\",node=~\"$node\",job=\"dingofs-node\",fstype!~\"tmpfs|overlay|squashfs|nsfs\"}",
+          "refId": "B",
+          "legendFormat": "{{node}} {{mountpoint}} total"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 0,
+        "y": 31,
         "w": 12,
         "h": 9
       }
@@ -244,42 +372,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

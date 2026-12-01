@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-client",
-  "title": "DingoFS / Client",
+  "title": "DingoFS 5.3 / Client & Write Path",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**客户端 VFS 与四段写路径**。所有 28 类 VFS 操作均基于最终 Status 自动判定成功/失败，彻底消除提前 return 漏记失败问题；合成业务探针（`.dingofs_obs_probe`）已单独分流，不污染用户延迟和错误率。"
       },
       "gridPos": {
         "x": 0,
@@ -85,7 +99,7 @@
       "id": 1
     },
     {
-      "title": "Successful read and write operations",
+      "title": "User VFS Operations QPS by Op & Result",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -94,20 +108,22 @@
       },
       "targets": [
         {
-          "expr": "rate(dingofs_vfs_read_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, result) (rate(dingofs_client_op_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read"
-        },
-        {
-          "expr": "rate(dingofs_vfs_write_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} write"
+          "legendFormat": "{{op}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "links": [
+            {
+              "title": "Open On-Demand Client Detail (UID/PID/Slow-Ops)",
+              "url": "/obs-gateway/client-detail",
+              "targetBlank": true
+            }
+          ]
         },
         "overrides": []
       },
@@ -126,28 +142,23 @@
       }
     },
     {
-      "title": "Successful read and write bytes",
+      "title": "User VFS Error Rate by Error Code",
       "type": "timeseries",
-      "description": "",
+      "description": "Bounded error enum (ENAMETOOLONG / ENOENT / EIO etc.), capturing all early returns.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_vfs_read_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, code) (rate(dingofs_client_op_errors_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read"
-        },
-        {
-          "expr": "rate(dingofs_vfs_write_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} write"
+          "legendFormat": "{{op}} {{code}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -167,18 +178,23 @@
       }
     },
     {
-      "title": "Successful read average latency",
+      "title": "User VFS Latency P50 / P95 / P99 (Read / Write / Lookup)",
       "type": "timeseries",
-      "description": "Session/VFS user-space successful completions only; not the full application syscall.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_fuse_op_read_lat_total_value{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) / rate(dingofs_fuse_op_read_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) / 1e6",
+          "expr": "histogram_quantile(0.99, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write|lookup|getattr|create|fsync\",result=\"ok\"}[$__rate_interval])))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{op}} P99"
+        },
+        {
+          "expr": "histogram_quantile(0.5, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write|lookup\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "{{op}} P50"
         }
       ],
       "fieldConfig": {
@@ -203,7 +219,7 @@
       }
     },
     {
-      "title": "All operation inflight",
+      "title": "User Read / Write IO Size P50 / P90",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -212,14 +228,19 @@
       },
       "targets": [
         {
-          "expr": "dingofs_fuse_op_all_inflight_num{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "histogram_quantile(0.5, sum by (op, le) (rate(dingofs_client_io_size_bytes_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\"}[$__rate_interval])))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{op}} P50"
+        },
+        {
+          "expr": "histogram_quantile(0.9, sum by (op, le) (rate(dingofs_client_io_size_bytes_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "{{op}} P90"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "bytes",
           "noValue": "N/A"
         },
         "overrides": []
@@ -239,23 +260,23 @@
       }
     },
     {
-      "title": "Completion errors",
+      "title": "4-Stage Write Path Latency P99 (User -> Upload -> Meta -> Fsync)",
       "type": "timeseries",
-      "description": "",
+      "description": "Separates user buffer write, object upload, MDS slice commit, and fsync barrier.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_fuse_op_all_error_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "histogram_quantile(0.99, sum by (stage, le) (rate(dingofs_client_write_stage_duration_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",result=\"ok\"}[$__rate_interval])))",
           "refId": "A",
           "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "s",
           "noValue": "N/A"
         },
         "overrides": []
@@ -275,53 +296,23 @@
       }
     },
     {
-      "title": "Read backpressure and write pressure counters",
+      "title": "4-Stage Write Completion Rate",
       "type": "timeseries",
-      "description": "Cumulative pressure events; no window gauges are passed to rate.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(vfs_read_backpressure_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (stage, result) (rate(dingofs_client_write_stage_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read_backpressure"
-        },
-        {
-          "expr": "rate(vfs_read_backpressure_timeout_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} read_backpressure_timeout"
-        },
-        {
-          "expr": "rate(vfs_write_pressure_event_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "C",
-          "legendFormat": "{{instance}} write_pressure_event"
-        },
-        {
-          "expr": "rate(vfs_write_pressure_coalesced_event_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "D",
-          "legendFormat": "{{instance}} write_pressure_coalesced_event"
-        },
-        {
-          "expr": "rate(vfs_write_pressure_round_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "E",
-          "legendFormat": "{{instance}} write_pressure_round"
-        },
-        {
-          "expr": "rate(vfs_write_pressure_round_failure_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "F",
-          "legendFormat": "{{instance}} write_pressure_round_failure"
-        },
-        {
-          "expr": "rate(vfs_write_pressure_submit_failure_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "G",
-          "legendFormat": "{{instance}} write_pressure_submit_failure"
+          "legendFormat": "{{stage}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -341,23 +332,23 @@
       }
     },
     {
-      "title": "Inflight Warmup Tasks",
+      "title": "Client Buffered Dirty Write Bytes",
       "type": "timeseries",
-      "description": "",
+      "description": "Current WriteMemPool dirty/used bytes across client writers.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "dingofs_vfs_inflight_warmup_tasks{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "dingofs_client_dirty_bytes{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
           "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "bytes",
           "noValue": "N/A"
         },
         "overrides": []
@@ -377,23 +368,23 @@
       }
     },
     {
-      "title": "Inflight Warmup Blocks",
+      "title": "Oldest Inflight Upload Age (by Generation)",
       "type": "timeseries",
-      "description": "",
+      "description": "Tagged by process generation to stay immune to hot-upgrade handovers.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "dingofs_vfs_inflight_warmup_blocks{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "dingofs_client_oldest_upload_age_seconds{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{instance}} gen={{generation}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "s",
           "noValue": "N/A"
         },
         "overrides": []
@@ -413,23 +404,23 @@
       }
     },
     {
-      "title": "Warmup Event Queue Depth",
+      "title": "Isolated Synthetic Probe Operations",
       "type": "timeseries",
-      "description": "",
+      "description": "Synthetic probes excluded from user counters.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "dingofs_vfs_warmup_event_queue_depth{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "sum by (op, result) (rate(dingofs_client_probe_op_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "probe {{op}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -449,7 +440,7 @@
       }
     },
     {
-      "title": "Warmup Resolve Queued Tasks",
+      "title": "Background Warmup / Compaction / Handover Tasks",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -458,14 +449,24 @@
       },
       "targets": [
         {
-          "expr": "dingofs_vfs_warmup_resolve_queued_tasks{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "rate(dingofs_warmup_tasks_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{instance}} warmup {{result}}"
+        },
+        {
+          "expr": "rate(dingofs_compaction_tasks_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "B",
+          "legendFormat": "{{instance}} compact {{result}}"
+        },
+        {
+          "expr": "rate(dingofs_handover_events_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "C",
+          "legendFormat": "{{instance}} handover {{stage}} {{result}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -485,7 +486,7 @@
       }
     },
     {
-      "title": "Warmup Resolve Running Tasks",
+      "title": "Read / Write Pressure & Legacy Inflight",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -494,9 +495,19 @@
       },
       "targets": [
         {
-          "expr": "dingofs_vfs_warmup_resolve_running_tasks{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "dingofs_fuse_op_all_inflight_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{instance}} inflight"
+        },
+        {
+          "expr": "rate(vfs_write_pressure_event_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "B",
+          "legendFormat": "{{instance}} write_pressure/s"
+        },
+        {
+          "expr": "rate(vfs_read_backpressure_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval])",
+          "refId": "C",
+          "legendFormat": "{{instance}} read_backpressure/s"
         }
       ],
       "fieldConfig": {
@@ -519,155 +530,6 @@
         "w": 12,
         "h": 9
       }
-    },
-    {
-      "title": "Warmup Dispatch Waiting Tasks",
-      "type": "timeseries",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_vfs_warmup_dispatch_waiting_tasks{cluster=~\"$cluster\",instance=~\"$instance\"}",
-          "refId": "A",
-          "legendFormat": "{{instance}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 13,
-      "gridPos": {
-        "x": 12,
-        "y": 49,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Warmup callback completion",
-      "type": "timeseries",
-      "description": "Callback success does not prove cached data is already readable.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "rate(dingofs_vfs_warmup_blocks_succeeded_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "A",
-          "legendFormat": "{{instance}} callback OK/Exist"
-        },
-        {
-          "expr": "rate(dingofs_vfs_warmup_blocks_failed_total{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} failed"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 14,
-      "gridPos": {
-        "x": 0,
-        "y": 58,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Warmup resolve latency",
-      "type": "timeseries",
-      "description": "Per-instance window mean, shown only with positive source QPS. Idle/low-volume windows are N/A.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "(dingofs_vfs_warmup_resolve_latency{cluster=~\"$cluster\",instance=~\"$instance\"} / 1e6) and on (cluster, instance) (dingofs_vfs_warmup_resolve_qps{cluster=~\"$cluster\",instance=~\"$instance\"} > 0)",
-          "refId": "A",
-          "legendFormat": "{{instance}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 15,
-      "gridPos": {
-        "x": 12,
-        "y": 58,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Warmup task latency",
-      "type": "timeseries",
-      "description": "Per-instance window mean, shown only with positive source QPS. Idle/low-volume windows are N/A.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "(dingofs_vfs_warmup_task_latency{cluster=~\"$cluster\",instance=~\"$instance\"} / 1e6) and on (cluster, instance) (dingofs_vfs_warmup_task_qps{cluster=~\"$cluster\",instance=~\"$instance\"} > 0)",
-          "refId": "A",
-          "legendFormat": "{{instance}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 16,
-      "gridPos": {
-        "x": 0,
-        "y": 67,
-        "w": 12,
-        "h": 9
-      }
     }
   ],
   "links": [
@@ -679,42 +541,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

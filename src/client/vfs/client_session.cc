@@ -41,7 +41,9 @@
 #include "common/helper.h"
 #include "common/logging.h"
 #include "common/metrics/client/client.h"
+#include "common/metrics/client_detail.h"
 #include "common/metrics/metric_guard.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/options/cache.h"
 #include "common/options/client.h"
 #include "common/status.h"
@@ -54,6 +56,9 @@
 #include "utils/uuid.h"
 
 DECLARE_string(log_dir);
+
+DEFINE_string(vfs_probe_name_prefix, ".dingofs_obs_probe",
+              "name prefix isolated into synthetic observability probe counters");
 
 namespace dingofs {
 namespace client {
@@ -580,6 +585,75 @@ bool ClientSession::Load(const Json::Value& value) {
   return true;
 }
 
+namespace {
+
+class PromClientOpGuard {
+ public:
+  PromClientOpGuard(const Context* ctx, std::string op, const Status* status,
+                    uint64_t ino, bool enable, bool is_probe,
+                    const uint64_t* bytes_ptr = nullptr,
+                    uint64_t fixed_bytes = 0)
+      : ctx_(ctx),
+        op_(std::move(op)),
+        status_(status),
+        ino_(ino),
+        enable_(enable),
+        is_probe_(is_probe),
+        bytes_ptr_(bytes_ptr),
+        fixed_bytes_(fixed_bytes),
+        start_us_(butil::cpuwide_time_us()) {}
+
+  ~PromClientOpGuard() {
+    if (!enable_ || status_ == nullptr) return;
+    int64_t diff = butil::cpuwide_time_us() - start_us_;
+    uint64_t elapsed_us = diff > 0 ? static_cast<uint64_t>(diff) : 0;
+    uint64_t io_bytes = bytes_ptr_ != nullptr ? *bytes_ptr_ : fixed_bytes_;
+    metrics::RecordClientOp(op_, *status_, elapsed_us, io_bytes, is_probe_);
+    if (!is_probe_ && ctx_ != nullptr) {
+      metrics::ClientDetailTracker::Instance().Record(
+          ctx_->uid, ctx_->pid, ino_, op_, metrics::StatusResultLabel(*status_),
+          metrics::StatusCodeLabel(*status_), io_bytes, elapsed_us);
+    }
+  }
+
+ private:
+  const Context* ctx_;
+  std::string op_;
+  const Status* status_;
+  uint64_t ino_;
+  bool enable_;
+  bool is_probe_;
+  const uint64_t* bytes_ptr_;
+  uint64_t fixed_bytes_;
+  int64_t start_us_;
+};
+
+}  // namespace
+
+bool ClientSession::IsProbeName(const std::string& name) const {
+  return !FLAGS_vfs_probe_name_prefix.empty() &&
+         name.rfind(FLAGS_vfs_probe_name_prefix, 0) == 0;
+}
+
+bool ClientSession::IsProbeIno(Ino ino) const {
+  if (ino == 0) return false;
+  if (ino == probe_dir_ino_.load(std::memory_order_relaxed)) return true;
+  std::lock_guard<std::mutex> lock(probe_inos_mutex_);
+  return probe_inos_.count(ino) > 0;
+}
+
+void ClientSession::TrackProbeIno(Ino ino, bool is_dir) {
+  if (ino == 0) return;
+  if (is_dir) {
+    probe_dir_ino_.store(ino, std::memory_order_relaxed);
+  }
+  std::lock_guard<std::mutex> lock(probe_inos_mutex_);
+  if (probe_inos_.size() >= 256) {
+    probe_inos_.clear();
+  }
+  probe_inos_.insert(ino);
+}
+
 Status ClientSession::GetInfo(std::string* info) {
   CLIENT_SESSION_OPERATION_GUARD();
   CHECK(vfs_ != nullptr) << "vfs_ is nullptr";
@@ -625,9 +699,10 @@ Status ClientSession::Lookup(const Context& ctx, Ino parent,
       },
       !dingofs::IsInternalName(name));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opLookup, &client_metrics_->opAll},
-      !dingofs::IsInternalName(name));
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  const bool record_user_metric = (!dingofs::IsInternalName(name)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opLookup, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "lookup", &s, parent, (!dingofs::IsInternalName(name)), is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -641,6 +716,7 @@ Status ClientSession::Lookup(const Context& ctx, Ino parent,
 
   span_ctx->AddLatencyTrace("vfs", duration.ElapsedUs(true));
 
+  if (is_probe && s.ok() && attr != nullptr) TrackProbeIno(attr->ino, parent == dingofs::kRootIno && name == FLAGS_vfs_probe_name_prefix);
   return s;
 }
 
@@ -659,9 +735,10 @@ Status ClientSession::GetAttr(const Context& ctx, Ino ino, Attr* attr) {
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opGetAttr, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opGetAttr, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "getattr", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->GetAttr(span_ctx, ino, attr);
@@ -689,8 +766,9 @@ Status ClientSession::SetAttr(const Context& ctx, Ino ino, int set,
                            s.ToString(), StrAttr(out_attr));
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opSetAttr, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opSetAttr, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "setattr", &s, ino, true, is_probe, nullptr, 0);
 
   if (set & (kSetAttrOpen | kSetAttrTimesSet)) {
     s = Status::InvalidParam("not supported");
@@ -720,8 +798,9 @@ Status ClientSession::Fallocate(const Context& ctx, Ino ino, int mode,
         ctx.ToShortString(), ino, mode, offset, length, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opFallocate, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opFallocate, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "fallocate", &s, ino, true, is_probe, nullptr, length);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->Fallocate(span_ctx, ino, mode, offset, length);
@@ -754,8 +833,9 @@ Status ClientSession::CopyFileRange(const Context& ctx, Ino src_ino,
         len, flags, s.ToString(), *bytes_copied);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opCopyFileRange, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(src_ino) || IsProbeIno(dst_ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opCopyFileRange, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "copy_file_range", &s, src_ino, true, is_probe, bytes_copied, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->CopyFileRange(span_ctx, src_ino, src_off, src_fh, dst_ino, dst_off,
@@ -777,8 +857,9 @@ Status ClientSession::ReadLink(const Context& ctx, Ino ino, std::string* link) {
                            ino, s.ToString(), *link);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opReadLink, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opReadLink, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "readlink", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->ReadLink(span_ctx, ino, link);
@@ -804,8 +885,9 @@ Status ClientSession::MkNod(const Context& ctx, Ino parent,
                            mode, s.ToString(), StrAttr(attr));
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opMkNod, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opMkNod, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "mknod", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -817,6 +899,7 @@ Status ClientSession::MkNod(const Context& ctx, Ino parent,
   VLOG(2) << "VFSMknod end, status: " << s.ToString();
   if (!s.ok()) op_metric.FailOp();
 
+  if (is_probe && s.ok() && attr != nullptr) TrackProbeIno(attr->ino, false);
   return s;
 }
 
@@ -833,8 +916,9 @@ Status ClientSession::Unlink(const Context& ctx, Ino parent,
                            parent, name, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opUnlink, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opUnlink, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "unlink", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -866,8 +950,9 @@ Status ClientSession::Symlink(const Context& ctx, Ino parent,
                            s.ToString(), Attr2Str(*attr));
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opSymlink, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opSymlink, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "symlink", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -878,6 +963,7 @@ Status ClientSession::Symlink(const Context& ctx, Ino parent,
   s = vfs_->Symlink(span_ctx, parent, name, ctx.uid, ctx.gid, link, attr);
   if (!s.ok()) op_metric.FailOp();
 
+  if (is_probe && s.ok() && attr != nullptr) TrackProbeIno(attr->ino, false);
   return s;
 }
 
@@ -897,8 +983,9 @@ Status ClientSession::Rename(const Context& ctx, Ino old_parent,
                            new_parent, new_name, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opRename, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(old_parent) || IsProbeIno(new_parent) || IsProbeName(old_name) || IsProbeName(new_name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opRename, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "rename", &s, new_parent, true, is_probe, nullptr, 0);
 
   const uint64_t max_name_length = FLAGS_vfs_meta_max_name_length;
   if (old_name.length() > max_name_length ||
@@ -932,8 +1019,9 @@ Status ClientSession::Link(const Context& ctx, Ino ino, Ino new_parent,
                            s.ToString(), StrAttr(attr));
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opLink, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(new_parent) || IsProbeIno(ino) || IsProbeName(new_name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opLink, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "link", &s, ino, true, is_probe, nullptr, 0);
 
   uint64_t max_name_len = FLAGS_vfs_meta_max_name_length;
   if (new_name.length() > max_name_len) {
@@ -971,9 +1059,10 @@ Status ClientSession::Open(const Context& ctx, Ino ino, int flags, uint64_t* fh,
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opOpen, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opOpen, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "open", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   utils::Duration duration;
 
@@ -1002,8 +1091,9 @@ Status ClientSession::Create(const Context& ctx, Ino parent,
                            StrAttr(attr), *fh);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opCreate, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opCreate, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "create", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1015,6 +1105,7 @@ Status ClientSession::Create(const Context& ctx, Ino parent,
                    attr);
   if (!s.ok()) op_metric.FailOp();
 
+  if (is_probe && s.ok() && attr != nullptr) TrackProbeIno(attr->ino, false);
   return s;
 }
 
@@ -1040,11 +1131,12 @@ Status ClientSession::Read(const Context& ctx, Ino ino, DataBuffer* data_buffer,
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opRead, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opRead, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "read", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, out_rsize, 0);
   VFSRWMetricGuard guard(&s, &g_rw_metric.read, out_rsize,
-                         !dingofs::IsInternalIno(ino));
+                         record_user_metric);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->Read(span_ctx, ino, data_buffer, size, offset, fh, out_rsize);
@@ -1072,10 +1164,11 @@ Status ClientSession::Write(const Context& ctx, Ino ino, const char* buf,
                            *out_wsize, fh);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opWrite, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opWrite, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "write", &s, ino, true, is_probe, out_wsize, 0);
 
-  VFSRWMetricGuard guard(&s, &g_rw_metric.write, out_wsize);
+  VFSRWMetricGuard guard(&s, &g_rw_metric.write, out_wsize, !is_probe);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->Write(span_ctx, ino, buf, size, offset, fh, out_wsize);
@@ -1099,9 +1192,10 @@ Status ClientSession::Flush(const Context& ctx, Ino ino, uint64_t fh) {
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opFlush, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opFlush, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "flush", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   utils::Duration duration;
 
@@ -1129,9 +1223,10 @@ Status ClientSession::Release(const Context& ctx, Ino ino, uint64_t fh) {
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opRelease, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opRelease, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "release", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   utils::Duration duration;
 
@@ -1158,8 +1253,9 @@ Status ClientSession::Fsync(const Context& ctx, Ino ino, int datasync,
                            fh);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opFsync, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opFsync, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "fsync", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->Fsync(span_ctx, ino, datasync, fh);
@@ -1183,9 +1279,10 @@ Status ClientSession::SetXattr(const Context& ctx, Ino ino,
                            ino, name, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opSetXattr, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opSetXattr, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "setxattr", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1215,9 +1312,10 @@ Status ClientSession::GetXattr(const Context& ctx, Ino ino,
       },
       !dingofs::IsInternalIno(ino));
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opGetXattr, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opGetXattr, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "getxattr", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1249,9 +1347,10 @@ Status ClientSession::RemoveXattr(const Context& ctx, Ino ino,
                            ctx.ToShortString(), ino, name, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opRemoveXattr, &client_metrics_->opAll},
-      !dingofs::IsInternalIno(ino));
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!dingofs::IsInternalIno(ino)) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opRemoveXattr, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "removexattr", &s, ino, (!dingofs::IsInternalIno(ino)), is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1278,8 +1377,9 @@ Status ClientSession::ListXattr(const Context& ctx, Ino ino,
                            ino, s.ToString(), xattrs->size());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opListXattr, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opListXattr, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "listxattr", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->ListXattr(span_ctx, ino, xattrs);
@@ -1304,8 +1404,9 @@ Status ClientSession::MkDir(const Context& ctx, Ino parent,
                            mode, ctx.uid, ctx.gid, s.ToString(), StrAttr(attr));
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opMkDir, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opMkDir, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "mkdir", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1317,6 +1418,7 @@ Status ClientSession::MkDir(const Context& ctx, Ino parent,
                   attr);
   if (!s.ok()) op_metric.FailOp();
 
+  if (is_probe && s.ok() && attr != nullptr) TrackProbeIno(attr->ino, parent == dingofs::kRootIno && name == FLAGS_vfs_probe_name_prefix);
   return s;
 }
 
@@ -1334,8 +1436,9 @@ Status ClientSession::OpenDir(const Context& ctx, Ino ino, uint64_t* fh,
                            need_cache ? "cache" : "nocache");
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opOpenDir, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opOpenDir, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "opendir", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->OpenDir(span_ctx, ino, fh, need_cache);
@@ -1361,8 +1464,9 @@ Status ClientSession::ReadDir(const Context& ctx, Ino ino, uint64_t fh,
                            count, fh, with_attr ? "true" : "false");
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opReadDir, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opReadDir, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "readdir", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->ReadDir(span_ctx, ino, fh, offset, with_attr, std::move(handler),
@@ -1384,8 +1488,9 @@ Status ClientSession::ReleaseDir(const Context& ctx, Ino ino, uint64_t fh) {
                            ctx.ToShortString(), ino, s.ToString(), fh);
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opReleaseDir, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  ClientOpMetricGuard op_metric({&client_metrics_->opReleaseDir, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "releasedir", &s, ino, true, is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->ReleaseDir(span_ctx, ino, fh);
@@ -1407,8 +1512,9 @@ Status ClientSession::RmDir(const Context& ctx, Ino parent,
                            parent, name, s.ToString());
   });
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opRmDir, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(parent) || IsProbeName(name));
+  ClientOpMetricGuard op_metric({&client_metrics_->opRmDir, &client_metrics_->opAll}, &s, !is_probe);
+  PromClientOpGuard prom_metric(&ctx, "rmdir", &s, parent, true, is_probe, nullptr, 0);
 
   if (name.length() > FLAGS_vfs_meta_max_name_length) {
     s = Status::NameTooLong(fmt::format("name({}) too long", name.length()));
@@ -1424,25 +1530,31 @@ Status ClientSession::RmDir(const Context& ctx, Ino parent,
   return s;
 }
 
-Status ClientSession::StatFs(const Context& ctx, Ino ino, FsStat* fs_stat) {
+Status ClientSession::StatFs(const Context& ctx, Ino ino, FsStat* fs_stat,
+                             bool is_wakeup) {
   CLIENT_SESSION_OPERATION_GUARD();
-  VLOG(2) << "VFSStatFs ino: " << ino;
+  VLOG(2) << "VFSStatFs ino: " << ino << " wakeup: " << is_wakeup;
 
   auto span = trace_manager_->StartSpan("ClientSession::StatFs");
 
   Status s;
-  AccessLogGuard log([&]() {
-    return absl::StrFormat("[%s] statfs (%llu): %s", ctx.ToShortString(), ino,
-                           s.ToString());
-  });
+  AccessLogGuard log(
+      [&]() {
+        return absl::StrFormat("[%s] statfs (%llu): %s", ctx.ToShortString(),
+                               ino, s.ToString());
+      },
+      !is_wakeup);
 
-  ClientOpMetricGuard op_metric(
-      {&client_metrics_->opStatfs, &client_metrics_->opAll});
+  const bool is_probe = (IsProbeIno(ino));
+  const bool record_user_metric = (!is_wakeup) && !is_probe;
+  ClientOpMetricGuard op_metric({&client_metrics_->opStatfs, &client_metrics_->opAll}, &s, record_user_metric);
+  PromClientOpGuard prom_metric(&ctx, "statfs", &s, ino, (!is_wakeup), is_probe, nullptr, 0);
 
   auto span_ctx = dingofs::SpanScope::GetContext(span);
   s = vfs_->StatFs(span_ctx, ino, fs_stat);
   if (!s.ok()) op_metric.FailOp();
 
+  if (is_wakeup) metrics::RecordHandoverWakeupStatfs();
   return s;
 }
 

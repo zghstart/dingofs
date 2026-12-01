@@ -110,19 +110,28 @@ Future<> TierCache::Shutdown() {
 
 Future<Status> TierCache::Put(BlockHandle handle, BufferViews block,
                               PutOption option) {
+  auto record_put = [&option](metrics::ReadTier tier) {
+    if (option.stats != nullptr) {
+      option.stats->selected_tier = tier;
+    }
+  };
   if (option.stage) {
     Status status = Status::NotFound("no cache tier can stage");
 
     if (HasLocal() && FLAGS_enable_stage) {
       status = co_await local_cache_->Put(handle, block, {.stage = true});
+      if (status.ok()) {
+        record_put(metrics::ReadTier::kLocalCache);
+        co_return status;
+      }
     }
 
     if (!status.ok() && HasRemote()) {
       status = co_await remote_cache_->Put(handle, block, {.stage = true});
-    }
-
-    if (status.ok()) {
-      co_return status;
+      if (status.ok()) {
+        record_put(metrics::ReadTier::kRemoteCache);
+        co_return status;
+      }
     }
 
     LOG(WARNING) << "Fail to stage " << handle
@@ -139,45 +148,72 @@ Future<Status> TierCache::Put(BlockHandle handle, BufferViews block,
     LOG_EVERY_SECOND(ERROR) << "Fail to fill the cache group with " << handle
                             << ": " << filled.ToString();
   }
+  if (written.ok()) {
+    record_put(metrics::ReadTier::kObjectStore);
+  }
   co_return written;
 }
 
 Future<Status> TierCache::Get(BlockHandle handle, uint64_t offset,
                               uint32_t length, char* buffer, GetOption option) {
+  GetOption::Stats local_stats;
+  auto finish = [&option](metrics::ReadTier tier, const Status& s) -> Status {
+    metrics::RecordCacheReadDecision(option.traffic, tier, s);
+    if (option.stats != nullptr) {
+      option.stats->selected_tier = tier;
+      if (tier == metrics::ReadTier::kLocalCache ||
+          tier == metrics::ReadTier::kRemoteCache) {
+        option.stats->hit = true;
+      }
+    }
+    return s;
+  };
+
   if (HasLocal() && (FLAGS_enable_cache || FLAGS_enable_stage)) {
     const Status status = co_await local_cache_->Get(
         handle, offset, length, buffer,
-        {.retrieve_storage = false, .stats = option.stats});
+        {.retrieve_storage = false,
+         .traffic = option.traffic,
+         .stats = &local_stats});
     if (status.ok()) {
-      co_return status;
+      co_return finish(metrics::ReadTier::kLocalCache, status);
     }
     LogTierMiss("local", handle, status);
   }
 
   if (HasRemote()) {
     const Status status = co_await remote_cache_->Get(
-        handle, offset, length, buffer, {.stats = option.stats});
+        handle, offset, length, buffer,
+        {.traffic = option.traffic, .stats = &local_stats});
     if (status.ok()) {
-      co_return status;
+      co_return finish(metrics::ReadTier::kRemoteCache, status);
     }
     LogTierMiss("remote", handle, status);
   }
 
   if (!option.retrieve_storage) {
-    co_return Status::NotFound("block is not cached");
+    co_return finish(metrics::ReadTier::kNone,
+                     Status::NotFound("block is not cached"));
   }
 
   if (HasLocal() && FLAGS_enable_cache) {
     const Status status = co_await local_cache_->Get(
         handle, offset, length, buffer,
-        {.retrieve_storage = true, .stats = option.stats});
+        {.retrieve_storage = true,
+         .traffic = option.traffic,
+         .stats = &local_stats});
     if (!status.IsNotFound()) {
-      co_return status;
+      const auto tier = status.ok() ? local_stats.selected_tier
+                                    : metrics::ReadTier::kNone;
+      co_return finish(tier, status);
     }
   }
 
-  co_return co_await storage_->Get(handle, offset, length, buffer,
-                                   {.retry_notfound = true});
+  const Status fetched = co_await storage_->Get(handle, offset, length, buffer,
+                                                {.retry_notfound = true});
+  co_return finish(
+      fetched.ok() ? metrics::ReadTier::kObjectStore : metrics::ReadTier::kNone,
+      fetched);
 }
 
 Future<Status> TierCache::Prefetch(BlockHandle handle, PrefetchOption option) {

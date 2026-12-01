@@ -28,6 +28,7 @@
 #include "common/blockaccess/s3/s3_accesser.h"
 #include "common/metrics/blockaccess/block_accesser.h"
 #include "common/metrics/metric_guard.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/status.h"
 #include "utils/dingo_define.h"
 #include "utils/scoped_cleanup.h"
@@ -123,14 +124,14 @@ bool BlockAccesserImpl::ContainerExist() {
 Status BlockAccesserImpl::Put(const std::string& key,
                               const PutPayload& payload) {
   const size_t length = payload.Size();
+  const int64_t start_us = butil::cpuwide_time_us();
   Status s;
-  BlockAccessLogGuard log(butil::cpuwide_time_us(), [&]() {
+  BlockAccessLogGuard log(start_us, [&]() {
     return fmt::format("put_block ({}, {}) : {}", key, length,
                        PrettyBool(s.ok()));
   });
   // write block metrics
-  MetricGuard<Status> guard(&s, &g_block_metric.write_block, length,
-                            butil::cpuwide_time_us());
+  MetricGuard<Status> guard(&s, &g_block_metric.write_block, length, start_us);
 
   block_put_sync_num << 1;
 
@@ -141,6 +142,9 @@ Status BlockAccesserImpl::Put(const std::string& key,
   }
 
   s = data_accesser_->Put(key, payload);
+  metrics::RecordStoreAttempt(
+      "put", s, static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+      length);
   return s;
 }
 
@@ -167,6 +171,10 @@ void BlockAccesserImpl::AsyncPut(
       });
       MetricGuard<Status> guard(&attempt_status, &g_block_metric.write_block,
                                 payload_size, start_us);
+      metrics::RecordStoreAttempt(
+          "put", attempt_status,
+          static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+          payload_size);
 
       block_put_async_num << -1;
       inflight_bytes_throttle_->OnComplete(payload_size);
@@ -188,13 +196,13 @@ void BlockAccesserImpl::AsyncPut(
 }
 
 Status BlockAccesserImpl::Get(const std::string& key, std::string* data) {
+  const int64_t start_us = butil::cpuwide_time_us();
   Status s;
-  BlockAccessLogGuard log(butil::cpuwide_time_us(), [&]() {
+  BlockAccessLogGuard log(start_us, [&]() {
     return fmt::format("get_block ({}) : {}", key, PrettyBool(s.ok()));
   });
   // read block metrics
-  MetricGuard<Status> guard(&s, &g_block_metric.read_block, 0,
-                            butil::cpuwide_time_us());
+  MetricGuard<Status> guard(&s, &g_block_metric.read_block, 0, start_us);
 
   block_get_sync_num << 1;
   auto dec = MakeScopedCleanup([&]() { block_get_sync_num << -1; });
@@ -205,6 +213,9 @@ Status BlockAccesserImpl::Get(const std::string& key, std::string* data) {
 
   s = data_accesser_->Get(key, data);
   guard.SetCount(data->size());
+  metrics::RecordStoreAttempt(
+      "get", s, static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+      s.ok() ? data->size() : 0);
   return s;
 }
 
@@ -220,6 +231,7 @@ void BlockAccesserImpl::AsyncGet(
     Status attempt_status = ctx->status;
     const off_t offset = ctx->offset;
     const size_t length = ctx->len;
+    const size_t actual = ctx->actual_len;
     {
       BlockAccessLogGuard log(
           start_us, [key, offset, length, attempt_status]() {
@@ -227,7 +239,11 @@ void BlockAccesserImpl::AsyncGet(
                                length, attempt_status.ToString());
           });
       MetricGuard<Status> guard(&attempt_status, &g_block_metric.read_block,
-                                ctx->actual_len, start_us);
+                                actual, start_us);
+      metrics::RecordStoreAttempt(
+          "get", attempt_status,
+          static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+          attempt_status.ok() ? actual : 0);
 
       block_get_async_num << -1;
       inflight_bytes_throttle_->OnComplete(length);
@@ -250,14 +266,14 @@ void BlockAccesserImpl::AsyncGet(
 
 Status BlockAccesserImpl::Range(const std::string& key, off_t offset,
                                 size_t length, char* buffer) {
+  const int64_t start_us = butil::cpuwide_time_us();
   Status s;
-  BlockAccessLogGuard log(butil::cpuwide_time_us(), [&]() {
+  BlockAccessLogGuard log(start_us, [&]() {
     return fmt::format("range_block ({}, {}, {}) : {}", key, offset, length,
                        PrettyBool(s.ok()));
   });
   // read s3 metrics
-  MetricGuard<Status> guard(&s, &g_block_metric.read_block, length,
-                            butil::cpuwide_time_us());
+  MetricGuard<Status> guard(&s, &g_block_metric.read_block, 0, start_us);
 
   block_get_sync_num << 1;
   auto dec = MakeScopedCleanup([&]() { block_get_sync_num << -1; });
@@ -266,7 +282,12 @@ Status BlockAccesserImpl::Range(const std::string& key, off_t offset,
     throttle_->Add(true, length);
   }
 
-  s = data_accesser_->Range(key, offset, length, buffer);
+  size_t actual_len = 0;
+  s = data_accesser_->RangeWithActual(key, offset, length, buffer, &actual_len);
+  guard.SetCount(actual_len);
+  metrics::RecordStoreAttempt(
+      "range", s, static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+      s.ok() ? actual_len : 0);
   return s;
 }
 
@@ -280,8 +301,9 @@ bool BlockAccesserImpl::BlockExist(const std::string& key) {
 }
 
 Status BlockAccesserImpl::Delete(const std::string& key) {
+  const int64_t start_us = butil::cpuwide_time_us();
   Status s;
-  BlockAccessLogGuard log(butil::cpuwide_time_us(), [&]() {
+  BlockAccessLogGuard log(start_us, [&]() {
     return fmt::format("delete_block ({}) : {}", key, PrettyBool(s.ok()));
   });
 
@@ -290,6 +312,9 @@ Status BlockAccesserImpl::Delete(const std::string& key) {
     s = Status::OK();
   }
 
+  metrics::RecordStoreAttempt(
+      "delete", s, static_cast<uint64_t>(butil::cpuwide_time_us() - start_us),
+      0);
   return s;
 }
 
@@ -307,6 +332,9 @@ void BlockAccesserImpl::AsyncDelete(
         return fmt::format("async_delete_block ({}) : {}", key,
                            attempt_status.ToString());
       });
+      metrics::RecordStoreAttempt(
+          "delete", attempt_status,
+          static_cast<uint64_t>(butil::cpuwide_time_us() - start_us), 0);
 
       block_delete_async_num << -1;
     }
@@ -321,13 +349,18 @@ void BlockAccesserImpl::AsyncDelete(
 }
 
 Status BlockAccesserImpl::BatchDelete(const std::list<std::string>& keys) {
+  const int64_t start_us = butil::cpuwide_time_us();
   Status s;
-  BlockAccessLogGuard log(butil::cpuwide_time_us(), [&]() {
+  BlockAccessLogGuard log(start_us, [&]() {
     return fmt::format("delete_objects ({}) : {}", keys.size(),
                        PrettyBool(s.ok()));
   });
 
-  return (s = data_accesser_->BatchDelete(keys));
+  s = data_accesser_->BatchDelete(keys);
+  metrics::RecordStoreAttempt(
+      "batch_delete", s,
+      static_cast<uint64_t>(butil::cpuwide_time_us() - start_us), 0);
+  return s;
 }
 
 void BlockAccesserImpl::AsyncBatchDelete(
@@ -347,6 +380,9 @@ void BlockAccesserImpl::AsyncBatchDelete(
         return fmt::format("async_delete_objects ({}) : {}", count,
                            attempt_status.ToString());
       });
+      metrics::RecordStoreAttempt(
+          "batch_delete", attempt_status,
+          static_cast<uint64_t>(butil::cpuwide_time_us() - start_us), 0);
 
       block_batch_delete_async_num << -1;
     }

@@ -16,6 +16,10 @@
 
 #include "client/vfs/data/writer/chunk_writer.h"
 
+#include <butil/time.h>
+
+#include "common/metrics/obs_metrics.h"
+
 #include <glog/logging.h>
 #include <sys/ioctl.h>
 
@@ -246,8 +250,12 @@ Status ChunkWriter::CommitSlices(ContextSPtr ctx,
   // Shared writer model: a commit batch may aggregate slices from multiple
   // fhs, so no single fh applies. Pass 0 sentinel; metasystem only uses
   // this argument for log/trace output.
-  return hub_->GetMetaSystem()->WriteSlice(ctx, chunk_.ino, chunk_.index,
-                                           /*fh*/ 0, slices);
+  const int64_t start_us = butil::cpuwide_time_us();
+  Status s = hub_->GetMetaSystem()->WriteSlice(ctx, chunk_.ino, chunk_.index,
+                                               /*fh*/ 0, slices);
+  metrics::RecordWriteStage("meta_commit", s,
+                            butil::cpuwide_time_us() - start_us);
+  return s;
 }
 
 ChunkWriter::FlushTask ChunkWriter::fake_header_;

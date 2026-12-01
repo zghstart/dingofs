@@ -23,6 +23,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -176,7 +177,8 @@ class ClientSession {
 
   Status RmDir(const Context& ctx, Ino parent, const std::string& name);
 
-  Status StatFs(const Context& ctx, Ino ino, FsStat* fs_stat);
+  Status StatFs(const Context& ctx, Ino ino, FsStat* fs_stat,
+                bool is_wakeup = false);
 
   Status Ioctl(const Context& ctx, Ino ino, unsigned int cmd, unsigned flags,
                const void* in_buf, size_t in_bufsz, char* out_buf,
@@ -230,6 +232,14 @@ class ClientSession {
   std::unique_ptr<TraceManager> trace_manager_;
   std::unique_ptr<metrics::client::ClientOpMetric> client_metrics_;
   std::unique_ptr<vfs::VFS> vfs_;
+
+  bool IsProbeName(const std::string& name) const;
+  bool IsProbeIno(Ino ino) const;
+  void TrackProbeIno(Ino ino, bool is_dir = false);
+
+  std::atomic<Ino> probe_dir_ino_{0};
+  mutable std::mutex probe_inos_mutex_;
+  std::unordered_set<Ino> probe_inos_;
 
   uint32_t uid_{0};
   uint32_t gid_{0};

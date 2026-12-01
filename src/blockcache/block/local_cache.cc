@@ -110,6 +110,9 @@ Future<Status> LocalCache::Get(BlockHandle handle, uint64_t offset,
   Status status = co_await store_->Load(handle, offset, length, buffer);
   if (status.ok()) {
     MarkHit(option.stats);
+    if (option.stats != nullptr) {
+      option.stats->selected_tier = metrics::ReadTier::kLocalCache;
+    }
     co_return status;
   }
 
@@ -118,10 +121,13 @@ Future<Status> LocalCache::Get(BlockHandle handle, uint64_t offset,
     co_return status;
   }
 
-  if (length < FLAGS_max_range_size_kb * 1024 && length < handle.size) {
-    co_return co_await GetPart(handle, offset, length, buffer);
+  Status fetched = (length < FLAGS_max_range_size_kb * 1024 && length < handle.size)
+                       ? co_await GetPart(handle, offset, length, buffer)
+                       : co_await GetWhole(handle, offset, length, buffer);
+  if (fetched.ok() && option.stats != nullptr) {
+    option.stats->selected_tier = metrics::ReadTier::kObjectStore;
   }
-  co_return co_await GetWhole(handle, offset, length, buffer);
+  co_return fetched;
 }
 
 Future<Status> LocalCache::GetPart(BlockHandle handle, uint64_t offset,

@@ -38,6 +38,7 @@
 #include "client/vfs/blockstore/block_store_access_log.h"
 #include "client/vfs/hub/vfs_hub.h"
 #include "common/blockaccess/block_accesser.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/options/cache.h"
 #include "common/options/client.h"
 
@@ -197,23 +198,35 @@ void BlockStoreImpl::RangeAsync(ContextSPtr ctx, RangeReq req,
       "BlockStoreImpl::RangeAsync", ctx->GetTraceSpan());
 
   int64_t start_us = butil::cpuwide_time_us();
+  auto stats = std::make_shared<blockcache::GetOption::Stats>();
 
-  blockcache::AsyncCallback wrapper = [start_us, req, cb = std::move(callback),
+  blockcache::AsyncCallback wrapper = [start_us, req, stats,
+                                       cb = std::move(callback),
                                        span](Status s) {
     BlockStoreAccessLogGuard log(start_us, [&]() {
       return fmt::format("range_async ({}, {}, [{}-{})) : {}",
                          req.handle.Filename(), req.length, req.offset,
                          (req.offset + req.length), s.ToString());
     });
+    if (s.ok()) {
+      metrics::RecordClientFlow("read", stats->selected_tier,
+                                metrics::ReadTraffic::kForeground,
+                                static_cast<uint64_t>(req.length));
+    }
     SpanScope::End(span);
     cb(s);
   };
 
   blockcache::BlockHandle handle = ToCacheHandle(req.handle);
-  SubmitWithRetry(wrapper, [this, handle, &req, &wrapper]() {
+  blockcache::GetOption get_opt;
+  get_opt.retrieve_storage = true;
+  get_opt.traffic = metrics::ReadTraffic::kForeground;
+  get_opt.stats = stats.get();
+  SubmitWithRetry(wrapper, [this, handle, &req, &wrapper, get_opt]() {
     return cache_->AsyncGet(handle, static_cast<uint64_t>(req.offset),
                             static_cast<uint32_t>(req.dst.len),
-                            reinterpret_cast<char*>(req.dst.data()), wrapper);
+                            reinterpret_cast<char*>(req.dst.data()), wrapper,
+                            get_opt);
   });
 }
 
@@ -223,11 +236,25 @@ void BlockStoreImpl::PutAsync(ContextSPtr ctx, PutReq req,
       "BlockStoreImpl::PutAsync", ctx->GetTraceSpan());
 
   int64_t start_us = butil::cpuwide_time_us();
+  const uint64_t upload_token = metrics::InflightUploadTracker::Instance()
+                                    .BeginUpload(metrics::CurrentProcessGeneration());
+  auto put_stats = std::make_shared<blockcache::PutOption::Stats>();
 
   num_async_put_ << 1;
 
   blockcache::AsyncCallback wrapper =
-      [this, start_us, req, cb = std::move(callback), span](Status s) {
+      [this, start_us, upload_token, put_stats, req, cb = std::move(callback),
+       span](Status s) {
+        metrics::InflightUploadTracker::Instance().EndUpload(upload_token);
+        const int64_t diff_us = butil::cpuwide_time_us() - start_us;
+        const uint64_t elapsed_us =
+            diff_us > 0 ? static_cast<uint64_t>(diff_us) : 0;
+        metrics::RecordWriteStage("block_upload", s, elapsed_us);
+        if (s.ok()) {
+          metrics::RecordClientFlow("write", put_stats->selected_tier,
+                                    metrics::ReadTraffic::kForeground,
+                                    static_cast<uint64_t>(req.data.Size()));
+        }
         BlockStoreAccessLogGuard log(start_us, [&]() {
           return fmt::format("put_async ({}, {}) : {}", req.handle.Filename(),
                              req.data.Size(), s.ToString());
@@ -246,7 +273,8 @@ void BlockStoreImpl::PutAsync(ContextSPtr ctx, PutReq req,
   }
 
   blockcache::BlockHandle handle = ToCacheHandle(req.handle);
-  blockcache::PutOption option{.stage = req.write_back};
+  blockcache::PutOption option{.stage = req.write_back,
+                               .stats = put_stats.get()};
   SubmitWithRetry(wrapper, [this, handle, &views, &wrapper, option]() {
     return cache_->AsyncPut(handle,
                             blockcache::BufferViews(views.data(), views.size()),
@@ -313,13 +341,18 @@ void BlockStoreImpl::SubmitWithRetry(const blockcache::AsyncCallback& callback,
   int64_t start_us = butil::cpuwide_time_us();
   for (;;) {
     if (try_submit()) {
+      const int64_t waited = butil::cpuwide_time_us() - start_us;
+      metrics::RecordCacheSubmitWait(waited > 0 ? static_cast<uint64_t>(waited)
+                                                : 0);
       break;
     }
     if (stopping_.load(std::memory_order_acquire)) {
+      metrics::RecordCacheAdmissionRejected("stopping");
       callback(Status::Stop("block store shutting down"));
       break;
     }
     if (butil::cpuwide_time_us() - start_us > kSubmitRetryTimeoutUs) {
+      metrics::RecordCacheAdmissionRejected("timeout");
       callback(Status::Internal("blockcache submit queue full"));
       break;
     }

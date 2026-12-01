@@ -17,6 +17,7 @@
 #include "client/vfs/vfs_impl.h"
 
 #include <bthread/bthread.h>
+#include <butil/time.h>
 #include <fcntl.h>
 
 #include <cstdint>
@@ -49,6 +50,9 @@
 #include "linux/fs.h"
 #include "mds/common/trash.h"
 #include "utils/encode.h"
+#include "utils/scoped_cleanup.h"
+#include "common/metrics/obs_metrics.h"
+#include "common/version.h"
 #include "utils/net_common.h"
 #include "vfs_meta.h"
 
@@ -849,6 +853,13 @@ Status VFSImpl::Release(ContextSPtr ctx, Ino ino, uint64_t fh) {
 
 // TODO: seperate data flush with metadata flush
 Status VFSImpl::Fsync(ContextSPtr ctx, Ino ino, int datasync, uint64_t fh) {
+  const int64_t stage_start_us = butil::cpuwide_time_us();
+  Status final_status;
+  auto finish = MakeScopedCleanup([&]() {
+    metrics::RecordWriteStage("fsync_barrier", final_status,
+                              butil::cpuwide_time_us() - stage_start_us);
+  });
+
   auto handle = handle_manager_->FindHandlerGuard(fh);
   VFS_CHECK_HANDLE(handle.get(), ino, fh);
 
@@ -856,12 +867,14 @@ Status VFSImpl::Fsync(ContextSPtr ctx, Ino ino, int datasync, uint64_t fh) {
     Status s = handle->resources.writer->Flush();
     if (!s.ok()) {
       RollbackFile(ctx, ino, fh);
+      final_status = s;
       return s;
     }
   }
 
   if (datasync == 0) {
-    return meta_system_->Flush(ctx, ino, fh);
+    final_status = meta_system_->Flush(ctx, ino, fh);
+    return final_status;
   }
 
   return Status::OK();
@@ -1256,6 +1269,20 @@ Status VFSImpl::StartBrpcServer() {
     if (rc != 0) {
       std::string error_msg = fmt::format(
           "Add fuse stat service to brpc server failed, rc: {}", rc);
+      LOG(ERROR) << error_msg;
+      return Status::Internal(error_msg);
+    }
+  }
+
+  {
+    metrics::InitComponentInfo("client", dingofs::DingoShortVersionString(),
+                               dingofs::GetGitCommitHash());
+    rc = brpc_server_.AddService(
+        &prom_http_service_, brpc::SERVER_DOESNT_OWN_SERVICE,
+        "/metrics => Metrics, /obs/client_detail => ClientDetail");
+    if (rc != 0) {
+      std::string error_msg =
+          fmt::format("Add prom http service to brpc server failed, rc: {}", rc);
       LOG(ERROR) << error_msg;
       return Status::Internal(error_msg);
     }

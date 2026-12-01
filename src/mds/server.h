@@ -20,6 +20,7 @@
 #include <string>
 
 #include "brpc/server.h"
+#include "common/metrics/prom_http_service.h"
 #include "json/value.h"
 #include "mds/background/cache_member_sync.h"
 #include "mds/background/dir_stats_sync.h"
@@ -163,6 +164,7 @@ class Server {
   MDSServiceImplUPtr mds_service_;
   DebugServiceImplUPtr debug_service_;
   FsStatServiceImplUPtr fs_stat_service_;
+  std::unique_ptr<metrics::PromHttpServiceImpl> prom_http_service_;
 
   // log clean manager
   utils::LogCleanManagerUPtr logclean_manager_;

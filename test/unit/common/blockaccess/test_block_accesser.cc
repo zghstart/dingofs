@@ -120,6 +120,29 @@ TEST_F(BlockAccesserImplTest, AsyncGetCountsShortReadBytesBeforeCallback) {
       cv.wait_for(lock, std::chrono::seconds(10), [&] { return complete; }));
 }
 
+TEST_F(BlockAccesserImplTest, SyncRangeCountsActualReturnedBytesOnlyOnSuccess) {
+  const std::string payload = "range_payload_bytes";
+  ASSERT_TRUE(accesser_->Put("range_bytes", PutPayload::Build(
+      {{payload.data(), payload.size()}})).ok());
+  auto& metric = metrics::blockaccess::BlockMetric::GetInstance().read_block;
+
+  std::vector<char> ok_buf(6);
+  const auto bytes_before = metric.bps.count.get_value();
+  const auto reqs_before = metric.qps.count.get_value();
+  ASSERT_TRUE(accesser_->Range("range_bytes", 0, ok_buf.size(), ok_buf.data()).ok());
+  EXPECT_EQ(std::string(ok_buf.data(), ok_buf.size()), "range_");
+  EXPECT_EQ(metric.bps.count.get_value() - bytes_before, ok_buf.size());
+  EXPECT_EQ(metric.qps.count.get_value() - reqs_before, 1);
+
+  std::vector<char> err_buf(64);
+  const auto err_bytes_before = metric.bps.count.get_value();
+  const auto errs_before = metric.eps.count.get_value();
+  EXPECT_FALSE(
+      accesser_->Range("range_missing", 0, err_buf.size(), err_buf.data()).ok());
+  EXPECT_EQ(metric.bps.count.get_value(), err_bytes_before);
+  EXPECT_EQ(metric.eps.count.get_value() - errs_before, 1);
+}
+
 TEST(PutPayloadTest, SharesImmutableSegmentMetadata) {
   const std::string first = "hello";
   const std::string second = " world";

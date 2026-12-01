@@ -29,6 +29,7 @@
 #include "blockcache/core/runtime/bootstrap.h"
 #include "blockcache/core/runtime/smp.h"
 #include "blockcache/core/runtime/thread_pool.h"
+#include "common/metrics/obs_metrics.h"
 
 namespace dingofs {
 namespace blockcache {
@@ -79,25 +80,31 @@ Future<Status> ObjectStorage::Put(BlockHandle handle, BufferViews block,
   for (uint32_t tried = 1;; tried++) {
     Status status = co_await PutOnce(handle.fs_id, key, payload);
     if (status.ok()) {
+      metrics::RecordStoreLogical("put", status);
       co_return status;
     } else if (!IsRetriable(status)) {
       LOG(ERROR) << "Fail to put " << key
                  << ", unretriable: " << status.ToString();
+      metrics::RecordStoreLogical("put", status);
       co_return status;
     } else if (tried >= max_tries) {
       LOG(ERROR) << "Fail to put " << key << ", out of tries " << tried << "/"
                  << max_tries << ": " << status.ToString();
+      metrics::RecordStoreLogical("put", status);
       co_return status;
     }
 
     const uint64_t backoff_ms = PutBackoffMs(tried);
     num_upload_retry_ << 1;
+    metrics::RecordStoreRetry("put", "retriable");
     LOG(WARNING) << "Fail to put " << key << ", will retry " << tried << "/"
                  << max_tries << " in " << backoff_ms
                  << "ms: " << status.ToString();
 
     if (!co_await WaitBackoff(backoff_ms)) {
-      co_return Status::Abort("object storage is shutting down");
+      Status abort_status = Status::Abort("object storage is shutting down");
+      metrics::RecordStoreLogical("put", abort_status);
+      co_return abort_status;
     }
   }
 }
@@ -118,6 +125,7 @@ Future<Status> ObjectStorage::Get(BlockHandle handle, uint64_t offset,
   while (true) {
     Status status = co_await GetOnce(handle.fs_id, key, offset, length, buffer);
     if (status.ok()) {
+      metrics::RecordStoreLogical("get", status);
       co_return status;
     }
 
@@ -127,32 +135,39 @@ Future<Status> ObjectStorage::Get(BlockHandle handle, uint64_t offset,
         LOG(WARNING) << "Fail to get " << key << ", object not found "
                      << notfound_tried << "/" << notfound_max_tries << ": "
                      << status.ToString();
+        metrics::RecordStoreLogical("get", status);
         co_return status;
       }
 
       backoff_ms = NotFoundBackoffMs(notfound_tried);
       num_download_notfound_retry_ << 1;
+      metrics::RecordStoreRetry("get", "notfound");
       LOG(WARNING) << "Fail to get " << key << ", object not found, will retry "
                    << notfound_tried << "/" << notfound_max_tries << " in "
                    << backoff_ms << "ms";
     } else if (!IsRetriable(status)) {
       LOG(ERROR) << "Fail to get " << key
                  << ", unretriable: " << status.ToString();
+      metrics::RecordStoreLogical("get", status);
       co_return status;
     } else if (++tried >= max_tries) {
       LOG(ERROR) << "Fail to get " << key << ", out of tries " << tried << "/"
                  << max_tries << ": " << status.ToString();
+      metrics::RecordStoreLogical("get", status);
       co_return status;
     } else {
       backoff_ms = GetBackoffMs(tried);
       num_download_retry_ << 1;
+      metrics::RecordStoreRetry("get", "retriable");
       LOG(WARNING) << "Fail to get " << key << ", will retry " << tried << "/"
                    << max_tries << " in " << backoff_ms
                    << "ms: " << status.ToString();
     }
 
     if (!co_await WaitBackoff(backoff_ms)) {
-      co_return Status::Abort("object storage is shutting down");
+      Status abort_status = Status::Abort("object storage is shutting down");
+      metrics::RecordStoreLogical("get", abort_status);
+      co_return abort_status;
     }
   }
 }

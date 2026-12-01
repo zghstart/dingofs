@@ -26,6 +26,7 @@
 #include "brpc/controller.h"
 #include "common/helper.h"
 #include "common/logging.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/options/common.h"
 #include "dingofs/error.pb.h"
 #include "dingofs/mds.pb.h"
@@ -199,8 +200,9 @@ FileSystemSPtr MDSServiceImpl::GetFileSystem(uint32_t fs_id) { return file_syste
 void MDSServiceImpl::Echo(google::protobuf::RpcController*, const pb::mds::EchoRequest* request,
                           pb::mds::EchoResponse* response, google::protobuf::Closure* done) {
   brpc::ClosureGuard done_guard(done);
-
+  const uint64_t start_us = utils::TimestampUs();
   response->set_message(request->message());
+  metrics::RecordMdsRpc("Echo", 0, utils::TimestampUs() - start_us, 0, -1);
 }
 
 void MDSServiceImpl::DoHeartbeat(google::protobuf::RpcController*, const pb::mds::HeartbeatRequest* request,
@@ -3718,6 +3720,13 @@ void MDSServiceImpl::RestoreFromTrash(google::protobuf::RpcController* controlle
                                       const pb::mds::RestoreFromTrashRequest* request,
                                       pb::mds::RestoreFromTrashResponse* response, google::protobuf::Closure* done) {
   brpc::ClosureGuard done_guard(done);
+  const uint64_t start_us = utils::TimestampUs();
+  ON_SCOPE_EXIT([&]() {
+    metrics::RecordMdsRpc("RestoreFromTrash",
+                          static_cast<int>(response->error().errcode()),
+                          utils::TimestampUs() - start_us, 0,
+                          static_cast<int64_t>(request->fs_id()));
+  });
 
   // Only root (uid=0) can restore from trash.
   if (request->uid() != 0) {

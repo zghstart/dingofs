@@ -283,15 +283,28 @@ Status FileAccesser::RangeRead(const std::string& key, off_t offset,
   return Status::OK();
 }
 
-Status FileAccesser::Range(const std::string& key, off_t offset, size_t length,
-                           char* buffer) {
+Status FileAccesser::RangeWithActual(const std::string& key, off_t offset,
+                                     size_t length, char* buffer,
+                                     size_t* actual_len) {
   size_t total_read = 0;
-  DINGOFS_RETURN_NOT_OK(RangeRead(key, offset, length, buffer, &total_read));
+  Status s = RangeRead(key, offset, length, buffer, &total_read);
+  if (actual_len != nullptr) {
+    *actual_len = s.ok() ? total_read : 0;
+  }
+  if (!s.ok()) {
+    return s;
+  }
 
   if (total_read != length) {
     return Status::EndOfFile(key, "Could not read enough data");
   }
   return Status::OK();
+}
+
+Status FileAccesser::Range(const std::string& key, off_t offset, size_t length,
+                           char* buffer) {
+  size_t actual_len = 0;
+  return RangeWithActual(key, offset, length, buffer, &actual_len);
 }
 
 void FileAccesser::DoAsyncGet(const std::string& key,

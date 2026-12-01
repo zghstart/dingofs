@@ -1,0 +1,81 @@
+groups:
+  - name: dingofs-business-sli
+    interval: 15s
+    rules:
+      - alert: DingoFSProbeFailed
+        expr: dingofs_probe_success{step="overall"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: sli
+        annotations:
+          summary: 'DingoFS synthetic business read/write probe failed (fs_id={{ $labels.fs_id }})'
+          description: 'Isolated probe create/write/fsync/read/SHA256 verification failed.'
+
+      - alert: DingoFSClientErrorRateHigh
+        expr: |
+          (
+            sum by (cluster, fs_id, node) (rate(dingofs_client_op_total{result="error"}[2m]))
+            /
+            clamp_min(sum by (cluster, fs_id, node) (rate(dingofs_client_op_total[2m])), 1)
+          ) > 0.05
+          and sum by (cluster, fs_id, node) (rate(dingofs_client_op_total[2m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          category: client
+        annotations:
+          summary: 'Client VFS operation error ratio > 5% on {{ $labels.node }}'
+          description: 'Check Client Errors by Code panel and On-Demand Client Detail view.'
+
+      - alert: DingoFSClientReadP99High
+        expr: histogram_quantile(0.99, sum by (cluster, fs_id, le) (rate(dingofs_client_op_latency_seconds_bucket{op="read",result="ok"}[2m]))) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+          category: client
+        annotations:
+          summary: 'Client VFS read P99 latency > 500ms (fs_id={{ $labels.fs_id }})'
+          description: 'Drill down to BlockCache final read tier and backend store attempt latency.'
+
+      - alert: DingoFSMdsErrorRateHigh
+        expr: |
+          (
+            sum by (cluster, instance) (rate(dingofs_mds_rpc_total{result="error"}[2m]))
+            /
+            clamp_min(sum by (cluster, instance) (rate(dingofs_mds_rpc_total[2m])), 1)
+          ) > 0.02
+          and sum by (cluster, instance) (rate(dingofs_mds_rpc_total[2m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          category: mds
+        annotations:
+          summary: 'MDS unexpected RPC error ratio > 2% on {{ $labels.instance }}'
+          description: 'Check MDS error codes and metastore transaction conflicts.'
+
+      - alert: DingoFSMdsQueueWaitHigh
+        expr: histogram_quantile(0.99, sum by (cluster, instance, le) (rate(dingofs_mds_rpc_queue_wait_seconds_bucket[2m]))) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+          category: mds
+        annotations:
+          summary: 'MDS RPC queue wait P99 > 50ms on {{ $labels.instance }}'
+          description: 'Check worker pool saturation and metastore latency.'
+
+      - alert: DingoFSStoreRetryAmplificationHigh
+        expr: |
+          (
+            sum by (cluster, component) (rate(dingofs_store_attempts_total[2m]))
+            /
+            clamp_min(sum by (cluster, component) (rate(dingofs_store_logical_requests_total[2m])), 0.001)
+          ) > 1.5
+          and sum by (cluster, component) (rate(dingofs_store_logical_requests_total[2m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          category: store
+        annotations:
+          summary: 'Object store retry amplification > 1.5x ({{ $labels.component }})'
+          description: 'Inspect backend errors and app-layer retries.'

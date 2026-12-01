@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-store",
-  "title": "DingoFS / Storage Backend",
+  "title": "DingoFS 5.3 / Backend Store & Retries",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**后端存储逻辑完成 vs 重试尝试分离归因**。`ObjectStorage` 重试计入 `retry_layer=\"app\"` 而不计入业务带宽；底层 `BlockAccesserImpl::Range` 仅按实际成功读到字节记入吞吐。AWS SDK 内部 wire retries 显式声明 `unsupported`。"
       },
       "gridPos": {
         "x": 0,
@@ -85,28 +99,28 @@
       "id": 1
     },
     {
-      "title": "Successful read and write bytes",
+      "title": "Store Logical Requests vs Individual Attempts",
       "type": "timeseries",
-      "description": "Requires OBS-05 fixed binary. Successful actual returned/accepted bytes, wrapper boundary, no inferred backend identity.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "rate(dingofs_block_read_block_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, result) (rate(dingofs_store_logical_requests_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read"
+          "legendFormat": "logical {{op}} [{{result}}]"
         },
         {
-          "expr": "rate(dingofs_block_write_block_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, result) (rate(dingofs_store_attempts_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "B",
-          "legendFormat": "{{instance}} write"
+          "legendFormat": "attempt {{op}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -126,7 +140,7 @@
       }
     },
     {
-      "title": "Successful read and write requests",
+      "title": "App-Layer Store Retries (Excluded from Bandwidth)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -135,14 +149,9 @@
       },
       "targets": [
         {
-          "expr": "rate(dingofs_block_read_block_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, reason) (rate(dingofs_store_retries_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read"
-        },
-        {
-          "expr": "rate(dingofs_block_write_block_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} write"
+          "legendFormat": "{{op}} {{reason}}"
         }
       ],
       "fieldConfig": {
@@ -167,7 +176,7 @@
       }
     },
     {
-      "title": "Read and write errors",
+      "title": "Backend Attempt Actual Bytes Throughput (A3 Fixed)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -176,19 +185,14 @@
       },
       "targets": [
         {
-          "expr": "rate(dingofs_block_read_block_eps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "sum by (op, result) (rate(dingofs_store_attempt_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}} read"
-        },
-        {
-          "expr": "rate(dingofs_block_write_block_eps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])",
-          "refId": "B",
-          "legendFormat": "{{instance}} write"
+          "legendFormat": "{{op}} [{{result}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops",
+          "unit": "Bps",
           "noValue": "N/A"
         },
         "overrides": []
@@ -208,23 +212,28 @@
       }
     },
     {
-      "title": "Inflight PUTs",
+      "title": "Backend Attempt Latency P50 / P99",
       "type": "timeseries",
-      "description": "Gauge: increment on start, decrement on completion. Never rate this value.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "block_put_async_num{cluster=~\"$cluster\",instance=~\"$instance\"} + block_put_sync_num{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "histogram_quantile(0.5, sum by (op, le) (rate(dingofs_store_attempt_duration_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",result=\"ok\"}[$__rate_interval])))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{op}} P50"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (op, le) (rate(dingofs_store_attempt_duration_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "{{op}} P99"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "s",
           "noValue": "N/A"
         },
         "overrides": []
@@ -244,7 +253,7 @@
       }
     },
     {
-      "title": "Inflight GETs",
+      "title": "Backend Store Errors by Bounded Status Code",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -253,14 +262,14 @@
       },
       "targets": [
         {
-          "expr": "block_get_async_num{cluster=~\"$cluster\",instance=~\"$instance\"} + block_get_sync_num{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "sum by (op, code) (rate(dingofs_store_errors_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{op}} {{code}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -280,7 +289,7 @@
       }
     },
     {
-      "title": "Successful average read latency",
+      "title": "Inflight Store Sync + Async Requests",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -289,14 +298,19 @@
       },
       "targets": [
         {
-          "expr": "rate(dingofs_block_read_block_lat_total_value{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) / rate(dingofs_block_read_block_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]) / 1e6",
+          "expr": "block_put_async_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"} + block_put_sync_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{instance}} PUT inflight"
+        },
+        {
+          "expr": "block_get_async_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"} + block_get_sync_num{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
+          "refId": "B",
+          "legendFormat": "{{instance}} GET inflight"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "short",
           "noValue": "N/A"
         },
         "overrides": []
@@ -325,42 +339,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

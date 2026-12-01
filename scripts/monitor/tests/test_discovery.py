@@ -107,8 +107,22 @@ class DiscoveryTests(unittest.TestCase):
         self.now = 1101
         restarted.refresh()
         self.assertFalse(any(g['labels']['component'] == 'mds' for g in self.targets()))
+        self.assertIn('dingofs_discovery_expected_target_info{', restarted.metrics())
         self.assertIn('target="10.0.0.1:7801"', restarted.metrics())
         self.assertEqual(restarted.state['mds']['errors']['command'], 2)
+
+    def test_cross_component_duplicate_target_is_rejected_and_retained_counted(self):
+        self.discovery.refresh()
+        self.outputs['mds'] = subprocess.CompletedProcess([], 1, '')
+        self.now += 1
+        self.assertFalse(self.discovery.refresh())
+        self.assertIn('dingofs_discovery_retained_targets{cluster="test",component="mds"} 1',
+                      self.discovery.metrics())
+        with self.assertRaises(ValueError):
+            m.validate_groups([
+                {'targets': ['10.0.0.9:9000'], 'labels': {'component': 'mds', 'cluster': 'test', 'node': 'n1'}},
+                {'targets': ['10.0.0.9:9000'], 'labels': {'component': 'client', 'cluster': 'test', 'node': 'n1'}},
+            ], 'test')
 
     def test_failure_before_any_success_and_valid_empty_inventory(self):
         for c in self.outputs:

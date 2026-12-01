@@ -27,6 +27,7 @@ target_link_libraries(block_accesser
     file_accesser
     s3_accesser
     rados_accesser
+    dingofs_metrics
     dingofs_common
 )
 

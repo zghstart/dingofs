@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-host",
-  "title": "DingoFS / Host and Runtime",
+  "title": "DingoFS 5.3 / Host, Runtime & Health",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**宿主机资源、运行时饱和度与采集/告警自监控（A1/A2 修复）**。`bthread worker utilization` 不再做 `max=1` 强行截断，超过 100% 时清晰暴露；期望目标清单由独立 `state_exporter` 发布，发现器停摆时仍会触发 `DingoFSExpectedTargetMissing`。"
       },
       "gridPos": {
         "x": 0,
@@ -85,7 +99,7 @@
       "id": 1
     },
     {
-      "title": "Host CPU utilization",
+      "title": "Host CPU Utilization ($node)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -102,7 +116,9 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
@@ -121,7 +137,7 @@
       }
     },
     {
-      "title": "Host available memory",
+      "title": "Host Available Memory ($node)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -157,7 +173,7 @@
       }
     },
     {
-      "title": "Process resident memory",
+      "title": "Process Resident Memory",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -166,7 +182,7 @@
       },
       "targets": [
         {
-          "expr": "process_memory_resident{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "process_memory_resident{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
           "legendFormat": "{{instance}}"
         }
@@ -193,16 +209,16 @@
       }
     },
     {
-      "title": "Process CPU cores",
+      "title": "Process CPU Usage (Cores)",
       "type": "timeseries",
-      "description": "CPU usage in cores, not percent of host capacity.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "process_cpu_usage{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "process_cpu_usage{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
           "legendFormat": "{{instance}}"
         }
@@ -229,16 +245,16 @@
       }
     },
     {
-      "title": "bthread worker utilization",
+      "title": "bthread Worker Utilization (Unbounded - A2 Fixed)",
       "type": "timeseries",
-      "description": "",
+      "description": "Unbounded ratio: values >1.0 indicate worker queue oversubscription (never clipped at 100%).",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "bthread_worker_usage{cluster=~\"$cluster\",instance=~\"$instance\"} / bthread_worker_count{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "bthread_worker_usage{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"} / bthread_worker_count{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
           "refId": "A",
           "legendFormat": "{{instance}}"
         }
@@ -246,7 +262,8 @@
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "min": 0
         },
         "overrides": []
       },
@@ -265,7 +282,7 @@
       }
     },
     {
-      "title": "Scrape duration",
+      "title": "Discovery Freshness & Retained Stale Targets",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -274,9 +291,14 @@
       },
       "targets": [
         {
-          "expr": "scrape_duration_seconds{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "time() - dingofs_discovery_last_success_timestamp_seconds{cluster=~\"$cluster\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{component}} age_s"
+        },
+        {
+          "expr": "dingofs_discovery_retained_targets{cluster=~\"$cluster\"}",
+          "refId": "B",
+          "legendFormat": "{{component}} retained_targets"
         }
       ],
       "fieldConfig": {
@@ -301,7 +323,7 @@
       }
     },
     {
-      "title": "Scraped samples",
+      "title": "State Exporter & Alert Receiver Self-Health",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -310,14 +332,19 @@
       },
       "targets": [
         {
-          "expr": "scrape_samples_scraped{cluster=~\"$cluster\",instance=~\"$instance\"}",
+          "expr": "dingofs_state_exporter_scrape_success{cluster=~\"$cluster\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "exporter {{collector}}"
+        },
+        {
+          "expr": "dingofs_alert_receiver_up{cluster=~\"$cluster\"}",
+          "refId": "B",
+          "legendFormat": "alert_receiver_up"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "bool",
           "noValue": "N/A"
         },
         "overrides": []
@@ -337,7 +364,7 @@
       }
     },
     {
-      "title": "Node scrape coverage",
+      "title": "Alert Notifications Received Total Rate",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -346,14 +373,14 @@
       },
       "targets": [
         {
-          "expr": "up{cluster=~\"$cluster\",instance=~\"$instance\",job=\"dingofs-node\"}",
+          "expr": "sum by (alertname, severity, status) (rate(dingofs_alert_receiver_notifications_total{cluster=~\"$cluster\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{alertname}} [{{severity}}/{{status}}]"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bool",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -371,6 +398,42 @@
         "w": 12,
         "h": 9
       }
+    },
+    {
+      "title": "Scrape Duration & Scraped Samples",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "scrape_duration_seconds{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\"}",
+          "refId": "A",
+          "legendFormat": "{{job}} {{instance}} dur_s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 9
+      }
     }
   ],
   "links": [
@@ -382,42 +445,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

@@ -1,12 +1,12 @@
 {
   "uid": "dingofs-p0-overview",
-  "title": "DingoFS / Overview",
+  "title": "DingoFS 5.3 / Overview",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "tags": [
     "dingofs",
     "observability",
-    "P0"
+    "5.3"
   ],
   "editable": true,
   "refresh": "15s",
@@ -23,7 +23,8 @@
         "type": "datasource",
         "query": "prometheus",
         "current": {
-          "text": "DingoFS Prometheus",
+          "selected": true,
+          "text": "Prometheus",
           "value": "dingofs-prometheus"
         }
       },
@@ -41,26 +42,39 @@
         "allValue": ".*"
       },
       {
-        "name": "instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "$datasource"
-        },
-        "query": "label_values(up{cluster=~\"$cluster\"}, instance)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*"
-      },
-      {
         "name": "node",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "$datasource"
         },
-        "query": "label_values(up{cluster=~\"$cluster\"}, node)",
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -71,10 +85,10 @@
   "panels": [
     {
       "type": "text",
-      "title": "P0 source and interpretation",
+      "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**P0 / existing sources.** N/A means missing data or no traffic denominator. Scrape reachability is collection health. Quotas are per-instance snapshots. Cluster p99, business SLI and measured Data Flow require P1."
+        "content": "**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。包含合成业务探针 SLI、告警闭环状态、聚合作业 P99 延迟、分级缓存最终读来源、权威 FS 配额与硬件/云原生能力声明。 | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail) | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)"
       },
       "gridPos": {
         "x": 0,
@@ -85,7 +99,7 @@
       "id": 1
     },
     {
-      "title": "Scrape reachability",
+      "title": "Cluster Target Reachability (up)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -94,9 +108,9 @@
       },
       "targets": [
         {
-          "expr": "up{cluster=~\"$cluster\",instance=~\"$instance\",job=~\"client|mds|remotecache|dingofs-node\"}",
+          "expr": "up{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",job=~\"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver\"}",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{job}} {{instance}}"
         }
       ],
       "fieldConfig": {
@@ -121,23 +135,23 @@
       }
     },
     {
-      "title": "Discovery freshness",
+      "title": "Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)",
       "type": "timeseries",
-      "description": "",
+      "description": "Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "time() - dingofs_discovery_last_success_timestamp_seconds{cluster=~\"$cluster\"}",
+          "expr": "dingofs_probe_success{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
           "refId": "A",
-          "legendFormat": "{{component}}"
+          "legendFormat": "fs={{fs_id}} {{step}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s",
+          "unit": "bool",
           "noValue": "N/A"
         },
         "overrides": []
@@ -157,7 +171,7 @@
       }
     },
     {
-      "title": "Client successful read and write bytes",
+      "title": "Active Alerts in Receiver",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -166,19 +180,14 @@
       },
       "targets": [
         {
-          "expr": "sum by (cluster) (rate(dingofs_vfs_read_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "dingofs_alert_receiver_active_alerts{cluster=~\"$cluster\"}",
           "refId": "A",
-          "legendFormat": "read"
-        },
-        {
-          "expr": "sum by (cluster) (rate(dingofs_vfs_write_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval]))",
-          "refId": "B",
-          "legendFormat": "write"
+          "legendFormat": "{{severity}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "short",
           "noValue": "N/A"
         },
         "overrides": []
@@ -198,23 +207,28 @@
       }
     },
     {
-      "title": "Client completion error ratio",
+      "title": "Client User Throughput (Read vs Write)",
       "type": "timeseries",
-      "description": "All aggregate only; errors/(successful+failed completions). Expected business errors are not yet separated.",
+      "description": "Successful user VFS bytes excluding isolated probes.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "sum by (cluster) (rate(dingofs_fuse_op_all_error_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])) / (sum by (cluster) (rate(dingofs_fuse_op_all_qps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])) + sum by (cluster) (rate(dingofs_fuse_op_all_error_num{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "sum by (cluster) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "{{cluster}}"
+          "legendFormat": "read"
+        },
+        {
+          "expr": "sum by (cluster) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"write\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "write"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "Bps",
           "noValue": "N/A"
         },
         "overrides": []
@@ -234,23 +248,33 @@
       }
     },
     {
-      "title": "Top 10 client read bytes",
+      "title": "Client Overall Read/Write Latency P50 / P95 / P99",
       "type": "timeseries",
-      "description": "",
+      "description": "True aggregatable PromQL histogram quantiles across clients.",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (cluster, instance) (rate(dingofs_vfs_read_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.5, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\",result=\"ok\"}[$__rate_interval])))",
           "refId": "A",
-          "legendFormat": "{{instance}}"
+          "legendFormat": "{{op}} P50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "{{op}} P95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "C",
+          "legendFormat": "{{op}} P99"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "s",
           "noValue": "N/A"
         },
         "overrides": []
@@ -270,23 +294,23 @@
       }
     },
     {
-      "title": "Top 10 verified FS read bytes",
+      "title": "Client Final Read Source Mix (Unique per Read)",
       "type": "timeseries",
-      "description": "Only clients whose discovered FS identity is verified are included.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "topk(10, sum by (cluster, fs_id) (rate(dingofs_vfs_read_bps_total_count{cluster=~\"$cluster\",instance=~\"$instance\",fs_id!=\"\"}[$__rate_interval])))",
+          "expr": "sum by (selected_tier) (rate(dingofs_cache_read_decisions_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",role=\"client\",result=\"ok\"}[$__rate_interval]))",
           "refId": "A",
-          "legendFormat": "FS {{fs_id}}"
+          "legendFormat": "{{selected_tier}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "ops",
           "noValue": "N/A"
         },
         "overrides": []
@@ -306,24 +330,26 @@
       }
     },
     {
-      "title": "Top 10 node CPU utilization",
+      "title": "Authoritative FS Byte Quota Utilization",
       "type": "timeseries",
-      "description": "",
+      "description": "Polled once from authoritative MDS control plane (never summed across replicas).",
       "datasource": {
         "type": "prometheus",
         "uid": "$datasource"
       },
       "targets": [
         {
-          "expr": "topk(10, 1 - avg by (cluster, node) (rate(node_cpu_seconds_total{cluster=~\"$cluster\",mode=\"idle\"}[$__rate_interval])))",
+          "expr": "dingofs_fs_quota_usage_ratio{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
           "refId": "A",
-          "legendFormat": "{{node}}"
+          "legendFormat": "{{fs_name}} (fs={{fs_id}})"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1
         },
         "overrides": []
       },
@@ -342,7 +368,78 @@
       }
     },
     {
-      "title": "Missing expected targets",
+      "title": "Observability Capability Matrix",
+      "type": "table",
+      "description": "Unsupported single-node hardware/SDK counters are declared explicitly instead of faking zeros.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_capability_info{cluster=~\"$cluster\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 12,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Top 10 Client Instances by Read Throughput",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (cluster, node, instance) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\"}[$__rate_interval])))",
+          "refId": "A",
+          "legendFormat": "{{node}} {{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom"
+        }
+      },
+      "id": 10,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Missing Expected Targets",
       "type": "table",
       "description": "",
       "datasource": {
@@ -366,52 +463,11 @@
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
+        "showHeader": true
       },
-      "id": 9,
+      "id": 11,
       "gridPos": {
         "x": 12,
-        "y": 31,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Configured target relationships",
-      "type": "table",
-      "description": "Inventory table only: node/component/target/FS. These are configured identities, not measured client-to-cache traffic.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_expected_target_info{cluster=~\"$cluster\"}",
-          "refId": "A",
-          "legendFormat": "{{instance}}",
-          "instant": true,
-          "format": "table"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 10,
-      "gridPos": {
-        "x": 0,
         "y": 40,
         "w": 12,
         "h": 9
@@ -427,42 +483,49 @@
       "keepTime": true
     },
     {
-      "title": "Client",
+      "title": "Client & Write",
       "type": "link",
       "url": "/d/dingofs-p0-client",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "MDS",
+      "title": "MDS & Txn",
       "type": "link",
       "url": "/d/dingofs-p0-mds",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Cache",
+      "title": "Cache & Reactor",
       "type": "link",
       "url": "/d/dingofs-p0-cache",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Store",
+      "title": "Backend Store",
       "type": "link",
       "url": "/d/dingofs-p0-store",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Capacity",
+      "title": "Capacity & Dirstats",
       "type": "link",
       "url": "/d/dingofs-p0-capacity",
       "includeVars": true,
       "keepTime": true
     },
     {
-      "title": "Host",
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
       "includeVars": true,

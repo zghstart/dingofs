@@ -32,6 +32,7 @@ target_link_libraries(mds_storage
   tikvgo
 
   mds_common
+  dingofs_metrics
 
   PROTO_OBJS
   protobuf::libprotobuf

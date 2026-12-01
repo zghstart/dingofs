@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "common/status.h"
@@ -54,6 +55,8 @@ class BrpcServer {
   BrpcServer& operator=(const BrpcServer&) = delete;
 
   void AddService(std::unique_ptr<google::protobuf::Service> service);
+  void AddRestfulService(std::unique_ptr<google::protobuf::Service> service,
+                         std::string restful_mappings);
 
   Status Start();
   void Shutdown();
@@ -68,6 +71,8 @@ class BrpcServer {
 
   std::unique_ptr<::brpc::Server> server_;
   std::vector<std::unique_ptr<google::protobuf::Service>> services_;
+  std::vector<std::pair<std::unique_ptr<google::protobuf::Service>, std::string>>
+      restful_services_;
   bool started_ = false;
   std::atomic<int64_t> inflight_{0};
 };

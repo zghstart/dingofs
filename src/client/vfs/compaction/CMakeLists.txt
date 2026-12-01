@@ -20,6 +20,7 @@ add_library(vfs_compaction
 target_link_libraries(vfs_compaction
     vfs_data
     vfs_hub
+    dingofs_metrics
     fmt::fmt
     glog::glog
 )

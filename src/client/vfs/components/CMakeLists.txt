@@ -22,6 +22,7 @@ add_library(vfs_components
 )
 
 target_link_libraries(vfs_components
+    dingofs_metrics
     dingofs_common
     dingofs_utils
 

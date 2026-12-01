@@ -23,8 +23,10 @@
 #include <vector>
 
 #include "common/helper.h"
+#include "common/metrics/obs_metrics.h"
 #include "dingofs/error.pb.h"
 #include "fmt/format.h"
+#include "utils/time.h"
 
 namespace dingofs {
 namespace mds {
@@ -518,10 +520,23 @@ Status DummyTxn::Scan(const Range& range, std::function<bool(KeyValue&)> handler
 }
 
 Status DummyTxn::Commit() {
-  if (committed_) return Status(pb::error::EINTERNAL, "txn already committed");
+  if (committed_) {
+    metrics::RecordMetastoreTxn("dummy", false, false, 0);
+    metrics::RecordMetastoreLogical("dummy", "commit", false);
+    return Status(pb::error::EINTERNAL, "txn already committed");
+  }
   committed_ = true;
 
+  const uint64_t start_us = utils::TimestampUs();
   auto status = storage_->ApplyTxn(stage_writes_, if_absent_keys_, read_versions_);
+  const uint64_t elapsed_us = utils::TimestampUs() - start_us;
+  const bool conflict =
+      status.error_code() == pb::error::ESTORE_MAYBE_RETRY ||
+      status.error_code() == pb::error::ESTORE_TXN_WRITE_CONFLICT ||
+      status.error_code() == pb::error::ESTORE_TXN_LOCK_CONFLICT ||
+      status.error_code() == pb::error::ESTORE_TXN_MEM_LOCK_CONFLICT;
+  metrics::RecordMetastoreTxn("dummy", status.ok(), conflict, elapsed_us);
+  metrics::RecordMetastoreLogical("dummy", "commit", status.ok());
   stage_writes_.clear();
   if_absent_keys_.clear();
   read_versions_.clear();

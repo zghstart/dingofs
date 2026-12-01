@@ -82,6 +82,8 @@ class RadosAccesser : public Accesser {
   Status Get(const std::string& key, std::string* data) override;
   Status Range(const std::string& key, off_t offset, size_t length,
                char* buffer) override;
+  Status RangeWithActual(const std::string& key, off_t offset, size_t length,
+                         char* buffer, size_t* actual_len) override;
   void AsyncGet(const std::string& key,
                 std::shared_ptr<GetObjectAsyncContext> context) override;
 

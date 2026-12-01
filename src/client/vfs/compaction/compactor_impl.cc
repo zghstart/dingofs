@@ -16,6 +16,7 @@
 
 #include "client/vfs/compaction/compactor_impl.h"
 
+#include <butil/time.h>
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
@@ -31,6 +32,7 @@
 #include "client/vfs/data/slice/slice_writer.h"
 #include "client/vfs/hub/vfs_hub.h"
 #include "common/block/block_utils.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/readmempool/read_mem_pool.h"
 #include "utils/scoped_cleanup.h"
 
@@ -220,7 +222,19 @@ Status CompactorImpl::Compact(ContextSPtr ctx, Ino ino, int64_t chunk_index,
           << ", slices count: " << slices.size();
   CHECK(!slices.empty()) << "invalid compact, no slices to compact";
 
-  DINGOFS_RETURN_NOT_OK(IncInflight());
+  const int64_t compact_start_us = butil::cpuwide_time_us();
+  Status compact_status;
+  uint64_t rewrite_bytes = 0;
+  auto metric_cleanup = MakeScopedCleanup([&]() {
+    metrics::RecordCompactionTask(
+        compact_status.ok(), rewrite_bytes,
+        static_cast<uint64_t>(butil::cpuwide_time_us() - compact_start_us));
+  });
+
+  compact_status = IncInflight();
+  if (!compact_status.ok()) {
+    return compact_status;
+  }
   auto cleanup = MakeScopedCleanup([&]() { DecInflight(); });
 
   auto span = vfs_hub_->GetTraceManager()->StartChildSpan(
@@ -246,8 +260,12 @@ Status CompactorImpl::Compact(ContextSPtr ctx, Ino ino, int64_t chunk_index,
           << ", origin slices count: " << slices.size();
 
   Slice compacted;
-  DINGOFS_RETURN_NOT_OK(DoCompact(SpanScope::GetContext(span), ino, chunk_index,
-                                  to_compact, compacted));
+  compact_status = DoCompact(SpanScope::GetContext(span), ino, chunk_index,
+                             to_compact, compacted);
+  if (!compact_status.ok()) {
+    return compact_status;
+  }
+  rewrite_bytes = static_cast<uint64_t>(compacted.len);
 
   std::vector<Slice> out;
   out.reserve(skip + 1);

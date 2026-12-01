@@ -25,6 +25,7 @@
 #include "client/vfs/components/prefetch_utils.h"
 #include "client/vfs/hub/vfs_hub.h"
 #include "client/vfs/vfs_fh.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/options/client.h"
 #include "utils/executor/thread/executor_impl.h"
 #include "utils/string_util.h"
@@ -411,6 +412,15 @@ void WarmupManager::FinishTask(const std::shared_ptr<WarmupTask>& task,
       << std::chrono::duration_cast<std::chrono::microseconds>(
              std::chrono::steady_clock::now() - task->registered_at)
              .count();
+  {
+    uint64_t warmed_bytes = 0;
+    const size_t n = std::min(task->finished, task->blocks.size());
+    for (size_t i = 0; i < n; ++i) {
+      warmed_bytes += task->blocks[i].len;
+    }
+    metrics::RecordWarmupTask(task->first_error.ok() && status.ok(),
+                              warmed_bytes);
+  }
 
   {
     std::unique_lock<std::shared_mutex> lock(status_mutex_);

@@ -1,0 +1,43 @@
+groups:
+  - name: dingofs-resource
+    interval: 15s
+    rules:
+      - alert: DingoFSQuotaWarning
+        expr: max by (cluster, fs_id, fs_name) (dingofs_fs_quota_usage_ratio) >= 0.85 and max by (cluster, fs_id, fs_name) (dingofs_fs_quota_bytes) > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: capacity
+        annotations:
+          summary: 'DingoFS filesystem {{ $labels.fs_name }} (fs_id={{ $labels.fs_id }}) byte quota >= 85%'
+          description: 'Single authoritative quota ratio exceeded 85%. Check Capacity and Top Directories dashboards.'
+
+      - alert: DingoFSQuotaCritical
+        expr: max by (cluster, fs_id, fs_name) (dingofs_fs_quota_usage_ratio) >= 0.95 and max by (cluster, fs_id, fs_name) (dingofs_fs_quota_bytes) > 0
+        for: 1m
+        labels:
+          severity: critical
+          category: capacity
+        annotations:
+          summary: 'DingoFS filesystem {{ $labels.fs_name }} (fs_id={{ $labels.fs_id }}) byte quota >= 95%'
+          description: 'Filesystem approaches quota ceiling; writes may fail with ENOSPC.'
+
+      - alert: DingoFSInflightUploadStuck
+        expr: max by (cluster, node, instance, generation) (dingofs_client_oldest_upload_age_seconds) > 30
+        for: 1m
+        labels:
+          severity: warning
+          category: writeback
+        annotations:
+          summary: 'Oldest inflight client upload on {{ $labels.instance }} stuck > 30s'
+          description: 'Check backend object store throughput and writeback pipeline.'
+
+      - alert: DingoFSHostDiskLow
+        expr: (node_filesystem_avail_bytes{job="dingofs-node",fstype!~"tmpfs|overlay|squashfs|nsfs"} / clamp_min(node_filesystem_size_bytes{job="dingofs-node",fstype!~"tmpfs|overlay|squashfs|nsfs"}, 1)) < 0.10
+        for: 2m
+        labels:
+          severity: critical
+          category: host
+        annotations:
+          summary: 'Host disk free space < 10% on {{ $labels.node }} ({{ $labels.mountpoint }})'
+          description: 'Check cache eviction and log rotation.'

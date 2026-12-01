@@ -31,7 +31,10 @@
 
 #include "blockcache/core/runtime/smp.h"
 #include "blockcache/utils/string.h"
+#include "common/metrics/obs_metrics.h"
+#include "common/metrics/prom_http_service.h"
 #include "common/options/cache.h"
+#include "common/version.h"
 
 namespace brpc {
 DECLARE_bool(graceful_quit_on_sigterm);
@@ -203,8 +206,13 @@ Status CacheNode::StartInfinibandServer() {
 }
 
 Status CacheNode::StartBrpcServer() {
+  metrics::InitComponentInfo("cache", dingofs::DingoShortVersionString(),
+                             dingofs::GetGitCommitHash());
   brpc_server_->AddService(
       std::make_unique<RawCacheService>(brpc_server_.get(), &cache_service_));
+  brpc_server_->AddRestfulService(
+      std::make_unique<metrics::PromHttpServiceImpl>(),
+      "/metrics => Metrics, /obs/client_detail => ClientDetail");
   Status status = brpc_server_->Start();
   if (!status.ok()) {
     LOG(ERROR) << "Fail to start brpc server at " << BindIp() << ":"

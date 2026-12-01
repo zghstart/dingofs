@@ -23,7 +23,10 @@
 #include "common/metrics/mds/quota_metrics.h"
 #include "common/metrics/metric.h"
 #include "common/metrics/metric_guard.h"
+#include "common/metrics/client_detail.h"
 #include "common/metrics/metrics_dumper.h"
+#include "common/metrics/obs_metrics.h"
+#include "common/metrics/prom_registry.h"
 #include "common/status.h"
 
 namespace dingofs {
@@ -48,6 +51,14 @@ TEST(OpMetricTest, ClientOpMetricGuardTracksSuccessAndFailure) {
     guard.FailOp();
   }
   EXPECT_EQ(metric.ecount.get_value(), 1u);
+
+  {
+    Status status = Status::OK();
+    ClientOpMetricGuard guard({&metric}, &status);
+    status = Status::NameTooLong("early return error");
+  }
+  EXPECT_EQ(metric.ecount.get_value(), 2u);
+  EXPECT_EQ(metric.qpsTotal.get_value(), 1u);
 }
 
 TEST(MetricGuardTest, StatusBasedGuardRecordsBpsAndQpsOnSuccess) {
@@ -173,6 +184,48 @@ TEST(MetricsDumperTest, DumpCollectsNameDescriptionPairs) {
   std::string contents = dumper.Contents();
   EXPECT_NE(contents.find("metric_a : value_a"), std::string::npos);
   EXPECT_NE(contents.find("metric_b : value_b"), std::string::npos);
+}
+
+TEST(PromRegistryTest, RendersCountersGaugesHistogramsAndEscapesLabels) {
+  auto& reg = PromRegistry::Instance();
+  auto* counter = reg.RegisterCounter("unit_test_counter", "help\"line\nnext",
+                                      {"op", "label"});
+  counter->Labels({"read", "a\"b\\c\nd"})->Inc(3);
+
+  auto* hist = reg.RegisterHistogram("unit_test_latency", "lat help", {"op"},
+                                     {0.01, 0.1, 1.0});
+  auto* h = hist->Labels({"read"});
+  h->Observe(0.005);
+  h->Observe(0.05);
+  h->Observe(2.0);
+
+  const std::string text = reg.RenderText();
+  EXPECT_NE(text.find("unit_test_counter{op=\"read\",label=\"a\\\"b\\\\c\\nd\"} 3"),
+            std::string::npos);
+  EXPECT_NE(text.find("unit_test_latency_bucket{op=\"read\",le=\"0.01\"} 1"),
+            std::string::npos);
+  EXPECT_NE(text.find("unit_test_latency_bucket{op=\"read\",le=\"0.1\"} 2"),
+            std::string::npos);
+  EXPECT_NE(text.find("unit_test_latency_bucket{op=\"read\",le=\"+Inf\"} 3"),
+            std::string::npos);
+  EXPECT_NE(text.find("unit_test_latency_count{op=\"read\"} 3"),
+            std::string::npos);
+}
+
+TEST(ClientDetailTrackerTest, BoundsActorsAndRendersRecentEvents) {
+  auto& tracker = ClientDetailTracker::Instance();
+  tracker.ResetForTest();
+  for (uint32_t i = 0; i < 300; ++i) {
+    tracker.Record(1000 + i, static_cast<int32_t>(2000 + i), 100 + i, "lookup",
+                   i == 299 ? "error" : "ok",
+                   i == 299 ? "ENAMETOOLONG" : "OK", 0, i == 299 ? 9000 : 100);
+  }
+  auto summary = tracker.GetSummary();
+  EXPECT_LE(summary.active_actors, ClientDetailTracker::kMaxActors);
+  EXPECT_EQ(summary.buffered_events, 1u);
+  const std::string json = tracker.RenderJson();
+  EXPECT_NE(json.find("\"code\":\"ENAMETOOLONG\""), std::string::npos);
+  EXPECT_NE(json.find("\"active_actors\":256"), std::string::npos);
 }
 
 }  // namespace metrics

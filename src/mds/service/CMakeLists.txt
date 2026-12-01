@@ -29,6 +29,7 @@ target_link_libraries(mds_service
     mds_quota
     mds_cachegroup
 
+    dingofs_metrics
     dingofs_common
     dingofs_trace
 

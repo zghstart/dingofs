@@ -12,16 +12,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+find_program(METRICS_PROTOC protoc REQUIRED)
+
+set(PROM_HTTP_PROTO "${CMAKE_CURRENT_SOURCE_DIR}/prom_http.proto")
+set(PROM_HTTP_PB_SRC "${CMAKE_CURRENT_BINARY_DIR}/prom_http.pb.cc")
+set(PROM_HTTP_PB_HDR "${CMAKE_CURRENT_BINARY_DIR}/prom_http.pb.h")
+
+add_custom_command(
+    OUTPUT "${PROM_HTTP_PB_SRC}" "${PROM_HTTP_PB_HDR}"
+    COMMAND "${METRICS_PROTOC}"
+    ARGS --cpp_out "${CMAKE_CURRENT_BINARY_DIR}"
+         --proto_path "${CMAKE_CURRENT_SOURCE_DIR}"
+         "${PROM_HTTP_PROTO}"
+    DEPENDS "${PROM_HTTP_PROTO}"
+    COMMENT "Generating C++ protobuf for prom_http.proto"
+    VERBATIM
+)
+
 file(GLOB DINGOFS_METRICS_LIB_SRCS
     "blockaccess/*.h"
     "client/*.h"
     "metaserver/*.h"
+    "prom_registry.cc"
+    "client_detail.cc"
+    "obs_metrics.cc"
+    "prom_http_service.cc"
 )
 
-add_library(dingofs_metrics ${DINGOFS_METRICS_LIB_SRCS})
+add_library(dingofs_metrics
+    ${DINGOFS_METRICS_LIB_SRCS}
+    "${PROM_HTTP_PB_SRC}"
+    "${PROM_HTTP_PB_HDR}"
+)
+
+target_include_directories(dingofs_metrics PUBLIC
+    "${CMAKE_CURRENT_BINARY_DIR}"
+)
 
 target_link_libraries(dingofs_metrics
     dingofs_utils
     gflags::gflags
     brpc::brpc
+    protobuf::libprotobuf
 )

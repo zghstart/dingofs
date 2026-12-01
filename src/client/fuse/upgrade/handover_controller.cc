@@ -26,7 +26,10 @@
 #include <thread>
 #include <utility>
 
+#include <butil/time.h>
+
 #include "client/fuse/upgrade/state_store.h"
+#include "common/metrics/obs_metrics.h"
 #include "fmt/format.h"
 #include "glog/logging.h"
 
@@ -176,7 +179,11 @@ void HandoverController::Run() {
     LOG(INFO) << "hot-upgrade: handover requested by new process, new_pid: "
               << peer_->PeerPid() << ", begin controlled drain";
 
+    const int64_t drain_start_us = butil::cpuwide_time_us();
     Status s = DrainSessionForHandover();
+    metrics::RecordHandoverEvent(
+        "drain", s.ok(),
+        static_cast<uint64_t>(butil::cpuwide_time_us() - drain_start_us));
     if (!s.ok()) {
       AbortHandover(s);
       continue;
@@ -188,12 +195,18 @@ void HandoverController::Run() {
     // missing/unregistered checkpoint, and the future resumable checkpoint
     // design where pre-teardown flush/dump can fail and old should resume
     // serving.
+    const int64_t ckpt_start_us = butil::cpuwide_time_us();
     s = RunCheckpoint();
+    metrics::RecordHandoverEvent(
+        "checkpoint", s.ok(),
+        static_cast<uint64_t>(butil::cpuwide_time_us() - ckpt_start_us));
     if (!s.ok()) {
       AbortHandover(s);
       continue;
     }
 
+    metrics::NextProcessGeneration();
+    metrics::RecordHandoverEvent("commit", true, 0);
     CommitHandover();
     return;
   }

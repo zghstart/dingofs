@@ -29,6 +29,7 @@
 #include "client/vfs/service/client_stat_service.h"
 #include "client/vfs/service/compact_service.h"
 #include "client/vfs/service/inode_blocks_service.h"
+#include "common/metrics/prom_http_service.h"
 #include "client/vfs/vfs.h"
 #include "common/meta.h"
 #include "common/trace/context.h"
@@ -225,6 +226,7 @@ class VFSImpl : public VFS {
   InodeBlocksServiceImpl inode_blocks_service_;
   CompactServiceImpl compact_service_;
   ClientStatServiceImpl client_stat_service_;
+  metrics::PromHttpServiceImpl prom_http_service_;
   brpc::Server brpc_server_;
 };
 

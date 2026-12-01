@@ -30,6 +30,7 @@ target_compile_features(blockcache_common PRIVATE cxx_std_20)
 target_link_libraries(blockcache_common
     blockcache_core
     vfs_meta_mds_rpc_lib
+    dingofs_metrics
     dingofs_common
     PROTO_OBJS
     brpc::brpc

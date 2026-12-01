@@ -27,6 +27,9 @@ namespace blockcache {
 
 class CircuitBreaker {
  public:
+  CircuitBreaker();
+  ~CircuitBreaker();
+
   bool AllowRequest();
   void OnCallEnd(const Status& status);
 

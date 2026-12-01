@@ -16,6 +16,7 @@
 
 #include "client/vfs/data/writer/file_writer.h"
 
+#include <butil/time.h>
 #include <bvar/reducer.h>
 #include <fmt/format.h>
 #include <glog/logging.h>
@@ -29,6 +30,7 @@
 #include "client/vfs/common/async_util.h"
 #include "client/vfs/data/writer/chunk_writer.h"
 #include "client/vfs/hub/vfs_hub.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/writemempool/write_mem_pool.h"
 
 namespace dingofs {
@@ -108,14 +110,23 @@ void FileWriter::ReleaseRef() {
 
 Status FileWriter::Write(ContextSPtr ctx, const char* buf, uint64_t size,
                          uint64_t offset, uint64_t* out_wsize) {
+  const int64_t stage_start_us = butil::cpuwide_time_us();
   // Define the out-param on every path.
   *out_wsize = 0;
-  DINGOFS_RETURN_NOT_OK(GetStatus());
+  Status pre_status = GetStatus();
+  if (!pre_status.ok()) {
+    metrics::RecordWriteStage("user_write", pre_status,
+                              butil::cpuwide_time_us() - stage_start_us);
+    return pre_status;
+  }
 
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) {
-      return Status::BadFd("file already closed");
+      Status closed_status = Status::BadFd("file already closed");
+      metrics::RecordWriteStage("user_write", closed_status,
+                                butil::cpuwide_time_us() - stage_start_us);
+      return closed_status;
     } else {
       writers_count_++;
     }
@@ -196,13 +207,14 @@ Status FileWriter::Write(ContextSPtr ctx, const char* buf, uint64_t size,
   }
 
   *out_wsize = written_size;
+  metrics::SetClientDirtyBytes(static_cast<uint64_t>(pool->GetUsedBytes()));
 
   // Partial progress is a POSIX short write, not a failure. A zero-byte result
   // surfaces the admission, sticky writer, or shutdown status.
-  if (written_size > 0) {
-    return Status::OK();
-  }
-  return s;
+  Status final_status = (written_size > 0) ? Status::OK() : s;
+  metrics::RecordWriteStage("user_write", final_status,
+                            butil::cpuwide_time_us() - stage_start_us);
+  return final_status;
 }
 
 int32_t FileWriter::GetChunkSize() const { return vfs_hub_->GetChunkSize(); }
@@ -247,6 +259,11 @@ void FileWriter::FileFlushTaskDone(uint64_t file_flush_id,
     if (inflight_flush_tasks_.empty()) {
       cv_.notify_all();
     }
+  }
+
+  if (vfs_hub_ != nullptr && vfs_hub_->GetWriteMemPool() != nullptr) {
+    metrics::SetClientDirtyBytes(
+        static_cast<uint64_t>(vfs_hub_->GetWriteMemPool()->GetUsedBytes()));
   }
 
   cb(status);

@@ -31,6 +31,7 @@ add_library(vfs_lib
 target_link_libraries(vfs_lib
     PROTO_OBJS
     client_buffer
+    dingofs_metrics
     dingofs_common
     dingofs_trace
     dingofs_utils

@@ -43,6 +43,7 @@ target_link_libraries(test_common
   block_accesser
   $<TARGET_OBJECTS:test_write_mempool>
   dingofs_write_mempool
+  dingofs_metrics
   dingofs_common
   dingofs_open_trace
   PROTO_OBJS

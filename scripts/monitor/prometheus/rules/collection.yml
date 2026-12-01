@@ -8,7 +8,7 @@ groups:
           unless on (cluster, component, target)
           label_replace(up{job=~"client|mds|remotecache"}, "target", "$1", "instance", "(.+)")
       - alert: DingoFSTargetDown
-        expr: up{job=~"client|mds|remotecache|dingofs-node"} == 0
+        expr: up{job=~"client|mds|remotecache|dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver"} == 0
         for: 2m
         labels:
           severity: warning
@@ -25,6 +25,15 @@ groups:
         annotations:
           summary: 'Expected target {{ $labels.target }} disappeared from discovery'
           description: 'Compare operator inventory with discovery results. Explicitly remove retired targets from expected inventory; silence approved maintenance.'
+      - alert: DingoFSDiscoveryRetainedTargets
+        expr: sum by (cluster, component) (dingofs_discovery_retained_targets) > 0
+        for: 2m
+        labels:
+          severity: warning
+          category: collection
+        annotations:
+          summary: 'DingoFS {{ $labels.component }} is scraping stale retained targets'
+          description: 'Discovery failed and fell back to retained targets; verify process health via up{} and probe SLI rather than trusting discovery freshness.'
       - alert: DingoFSDiscoveryFailed
         expr: dingofs_discovery_success == 0
         for: 2m

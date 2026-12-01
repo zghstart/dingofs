@@ -21,6 +21,7 @@
 
 #include "../common/helper.h"
 #include "common/logging.h"
+#include "common/metrics/obs_metrics.h"
 #include "common/options/mds.h"
 #include "common/version.h"
 #include "fmt/core.h"
@@ -679,6 +680,13 @@ void Server::Run() {
 
   CHECK(brpc_server_.AddService(fs_stat_service_.get(), brpc::SERVER_DOESNT_OWN_SERVICE) == 0)
       << "add fsstat service error.";
+
+  metrics::InitComponentInfo("mds", dingofs::DingoShortVersionString(),
+                             dingofs::GetGitCommitHash());
+  prom_http_service_ = std::make_unique<metrics::PromHttpServiceImpl>();
+  CHECK(brpc_server_.AddService(prom_http_service_.get(), brpc::SERVER_DOESNT_OWN_SERVICE,
+                                "/metrics => Metrics, /obs/client_detail => ClientDetail") == 0)
+      << "add prom http service error.";
 
   brpc_server_.set_version(dingofs::DingoShortVersionString());
 

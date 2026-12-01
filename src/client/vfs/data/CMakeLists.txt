@@ -41,6 +41,7 @@ target_link_libraries(vfs_data
     PROTO_OBJS
     vfs_data_slice
     vfs_data_common
+    dingofs_metrics
     fmt::fmt
     glog::glog
 )
