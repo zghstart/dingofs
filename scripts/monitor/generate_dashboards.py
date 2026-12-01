@@ -39,7 +39,9 @@ def hist_q(name, q, group_by='cluster', extra='', selector=SELECT):
 
 
 def panel(title, expressions, unit='short', description='', kind='timeseries',
-          legend='{{instance}}', bounded_ratio=None, links=None, transformations=None, h=9, w=12, overrides=None):
+          legend='{{instance}}', bounded_ratio=None, links=None, transformations=None,
+          h=9, w=12, overrides=None, options=None, thresholds=None, mappings=None,
+          instant=None, legend_calcs=None):
     if isinstance(expressions, str):
         expressions = [(expressions, legend)]
     defaults = dict(unit=unit, noValue='N/A')
@@ -47,6 +49,10 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
         defaults.update(min=0, max=1)
     elif bounded_ratio is False:
         defaults.update(min=0)
+    if thresholds is not None:
+        defaults['thresholds'] = dict(mode='absolute', steps=thresholds)
+    if mappings is not None:
+        defaults['mappings'] = mappings
     if kind == 'timeseries':
         defaults['custom'] = dict(lineWidth=2, fillOpacity=15, showPoints='never', spanNulls=True)
     targets = []
@@ -55,6 +61,8 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
         if kind in ('table', 'nodeGraph'):
             target.update(instant=True, format='table')
         elif kind == 'barchart':
+            target.update(instant=True)
+        elif instant is True:
             target.update(instant=True)
         targets.append(target)
     if links:
@@ -70,14 +78,28 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
         _row_w=w,
     )
     if kind == 'timeseries':
-        result['options'] = dict(legend=dict(displayMode='table', placement='bottom', calcs=['lastNotNull', 'mean', 'max']))
+        calcs = legend_calcs if legend_calcs is not None else ['lastNotNull', 'mean', 'max']
+        result['options'] = dict(legend=dict(displayMode='table', placement='bottom', calcs=calcs))
     elif kind == 'table':
         result['options'] = dict(showHeader=True)
     elif kind == 'barchart':
         result['options'] = dict(orientation='horizontal', legend=dict(displayMode='list', placement='bottom'))
+    if options is not None:
+        result['options'] = options
     if transformations:
         result['transformations'] = transformations
     return result
+
+
+def text_panel(title, content, h=8, w=8, description=''):
+    return dict(
+        title=title,
+        type='text',
+        description=description,
+        options=dict(mode='markdown', content=content),
+        _row_h=h,
+        _row_w=w,
+    )
 
 
 def config_table_panel(title, component=None, expr_override=None, description='', h=10, w=24):
@@ -111,17 +133,17 @@ def config_table_panel(title, component=None, expr_override=None, description=''
     )
 
 
-def finish(filename, uid, title, banner_md, panels):
+def finish(filename, uid, title, banner_md, panels, intro_h=4):
     intro = dict(
         type='text',
         title='DingoFS 5.3 Observability Guide',
         options=dict(mode='markdown', content=banner_md),
-        gridPos=dict(x=0, y=0, w=24, h=4),
+        gridPos=dict(x=0, y=0, w=24, h=intro_h),
         id=1,
     )
     result = [intro]
     x = 0
-    y = 4
+    y = intro_h
     row_h = 0
     for idx, p in enumerate(panels):
         ph = p.pop('_row_h', 9)
@@ -206,35 +228,157 @@ def main():
         },
     ]
 
-    # 1. Overview
+    rw_zh_overrides = [
+        {
+            'matcher': {'id': 'byName', 'options': '读'},
+            'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': 'green'}}],
+        },
+        {
+            'matcher': {'id': 'byName', 'options': '写'},
+            'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': 'orange'}}],
+        },
+    ]
+
+    # 1. Overview (VAST-style Single-Screen Cockpit)
     finish(
         'overview.json',
         'dingofs-p0-overview',
-        'DingoFS 5.3 / Overview',
-        '**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。'
-        '包含读写吞吐与延迟、合成业务探针 SLI、告警闭环状态、分级缓存最终读来源、权威 FS 配额、运行参数与硬件能力声明。'
-        ' | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail)'
-        ' | [节点运行时配置 (/config)](http://10.220.72.100:38103/config)'
-        ' | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)',
+        'DingoFS 5.3 / 总览驾驶舱',
+        '**DingoFS 5.3 集群驾驶舱** · 第一排 **3 秒结论**（容量｜性能｜健康），第二排 **读写趋势**，下钻按症状点对应视图。'
+        ' | **[客户端高基数排障 (/client-detail)](http://10.220.72.100:38103/client-detail)**'
+        ' | **[运行时配置 (/config)](http://10.220.72.100:38103/config)**'
+        ' | **[告警闭环记录 (/alerts)](http://10.220.72.100:38103/alerts)**',
         [
-            panel('Client User Throughput (Read vs Write)', [
+            # Row 1: 7 KPI / Gauge / 红绿灯卡片 (3+4+4+4+3+3+3 = 24, h=5)
+            panel(
+                '配额水位',
+                f'max(dingofs_fs_quota_usage_ratio{{{fs_sel}}})',
+                'percentunit',
+                'Authoritative FS byte quota utilization from state_exporter.',
+                kind='gauge',
+                h=5, w=3, instant=True,
+                thresholds=[{'color': 'green', 'value': None}, {'color': 'yellow', 'value': 0.75}, {'color': 'red', 'value': 0.90}],
+                options=dict(reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False), showThresholdLabels=False, showThresholdMarkers=True),
+                links=[dict(title='Capacity & Dirstats', url='/d/dingofs-p0-capacity')],
+            ),
+            panel(
+                '容量已用 / 配额',
+                [
+                    (f'sum(dingofs_fs_used_bytes{{{fs_sel}}})', '已用'),
+                    (f'sum(dingofs_fs_quota_bytes{{{fs_sel}}})', '总配额'),
+                ],
+                'bytes',
+                'Authoritative used bytes vs configured hard quota.',
+                kind='stat',
+                h=5, w=4, instant=True,
+                thresholds=[{'color': 'light-blue', 'value': None}],
+                options=dict(colorMode='value', graphMode='none', orientation='vertical', textMode='value_and_name',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+                links=[dict(title='Capacity & Dirstats', url='/d/dingofs-p0-capacity')],
+            ),
+            panel(
+                '实时读 / 写吞吐',
+                [
+                    (f'sum({rate("dingofs_client_io_bytes_total", "op=\"read\"")})', '读'),
+                    (f'sum({rate("dingofs_client_io_bytes_total", "op=\"write\"")})', '写'),
+                ],
+                'Bps',
+                'Live foreground read/write throughput (excluding isolated probes).',
+                kind='stat',
+                h=5, w=4,
+                overrides=rw_zh_overrides,
+                options=dict(colorMode='value', graphMode='area', orientation='vertical', textMode='value_and_name',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+                links=[dict(title='Client & Write Path', url='/d/dingofs-p0-client')],
+            ),
+            panel(
+                '读 / 写 P99 延迟',
+                [
+                    (f'histogram_quantile(0.99, sum by (le) (rate(dingofs_client_op_latency_seconds_bucket{{{c_sel},instance=~"$instance",op="read",result="ok"}}[$__rate_interval])))', '读 P99'),
+                    (f'histogram_quantile(0.99, sum by (le) (rate(dingofs_client_op_latency_seconds_bucket{{{c_sel},instance=~"$instance",op="write",result="ok"}}[$__rate_interval])))', '写 P99'),
+                ],
+                's',
+                'Aggregated P99 client latency.',
+                kind='stat',
+                h=5, w=4, instant=True,
+                thresholds=[{'color': 'green', 'value': None}, {'color': 'yellow', 'value': 0.05}, {'color': 'red', 'value': 0.20}],
+                options=dict(colorMode='value', graphMode='none', orientation='vertical', textMode='value_and_name',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+                links=[dict(title='Client & Write Path', url='/d/dingofs-p0-client')],
+            ),
+            panel(
+                '在线组件',
+                f'sum by (component) (up{{cluster=~"$cluster",job="dingo_obs_metrics"}})',
+                'short',
+                'Live reachable targets per DingoFS component.',
+                kind='stat',
+                h=5, w=3, instant=True,
+                legend='{{component}}',
+                thresholds=[{'color': 'red', 'value': None}, {'color': 'green', 'value': 1}],
+                options=dict(colorMode='value', graphMode='none', orientation='horizontal', textMode='value_and_name',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+                links=[dict(title='Host & Health', url='/d/dingofs-p0-host')],
+            ),
+            panel(
+                '业务探针',
+                f'min(dingofs_probe_success{{cluster=~"$cluster",step="overall"}})',
+                'short',
+                'End-to-end synthetic create/write/fsync/read/SHA256 probe.',
+                kind='stat',
+                h=5, w=3, instant=True,
+                legend='探针',
+                thresholds=[{'color': 'red', 'value': None}, {'color': 'green', 'value': 1}],
+                mappings=[{'type': 'value', 'options': {'0': {'text': '异常', 'color': 'red'}, '1': {'text': '正常', 'color': 'green'}}}],
+                options=dict(colorMode='background', graphMode='none', orientation='vertical', textMode='value',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+            ),
+            panel(
+                '活跃告警',
+                f'sum(dingofs_alert_receiver_active_alerts{{cluster=~"$cluster"}}) or vector(0)',
+                'short',
+                'Active firing alerts currently held in obs_gateway receiver.',
+                kind='stat',
+                h=5, w=3, instant=True,
+                legend='告警',
+                thresholds=[{'color': 'green', 'value': None}, {'color': 'red', 'value': 1}],
+                options=dict(colorMode='background', graphMode='none', orientation='vertical', textMode='value',
+                             reduceOptions=dict(calcs=['lastNotNull'], fields='', values=False)),
+                links=[dict(title='Alert Receiver UI', url='http://10.220.72.100:38103/alerts', targetBlank=True)],
+            ),
+
+            # Row 2: 3 等分读写趋势图 (w=8 x 3, h=9)
+            panel('读写带宽趋势 (Read vs Write)', [
                 (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"read\"")})', 'read'),
                 (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"write\"")})', 'write'),
-            ], 'Bps', 'Successful user VFS bytes excluding isolated probes.', overrides=rw_overrides),
-            panel('Client User Read / Write / Lookup IOPS', f'sum by (op) ({rate("dingofs_client_op_total", "op=~\"read|write|lookup|fsync\",result=\"ok\"")})', 'ops', 'Foreground VFS operation rate by key operation.', legend='{{op}}'),
-            panel('Client Overall Read/Write Latency P50 / P95 / P99', [
+            ], 'Bps', 'Successful user VFS bytes excluding isolated probes.', h=9, w=8, overrides=rw_overrides, legend_calcs=['lastNotNull', 'max']),
+            panel('读写与关键操作 IOPS', f'sum by (op) ({rate("dingofs_client_op_total", "op=~\"read|write|lookup|fsync\",result=\"ok\"")})', 'ops', 'Foreground VFS operation rate by key operation.', legend='{{op}}', h=9, w=8, legend_calcs=['lastNotNull', 'max']),
+            panel('读写延迟趋势 (P50 / P99)', [
                 (hist_q('dingofs_client_op_latency_seconds', 0.50, 'op', 'op=~"read|write",result="ok"'), '{{op}} P50'),
-                (hist_q('dingofs_client_op_latency_seconds', 0.95, 'op', 'op=~"read|write",result="ok"'), '{{op}} P95'),
                 (hist_q('dingofs_client_op_latency_seconds', 0.99, 'op', 'op=~"read|write",result="ok"'), '{{op}} P99'),
-            ], 's', 'True aggregatable PromQL histogram quantiles across clients.'),
-            panel('Client Final Read Source Mix (Unique per Read)', f'sum by (selected_tier) ({rate("dingofs_cache_read_decisions_total", "role=\"client\",result=\"ok\"")})', 'ops', legend='{{selected_tier}}'),
-            panel('Authoritative FS Byte Quota Utilization', f'dingofs_fs_quota_usage_ratio{{{fs_sel}}}', 'percentunit', 'Polled once from authoritative MDS control plane (never summed across replicas).', legend='{{fs_name}} (fs={{fs_id}})'),
-            panel('Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)', raw('dingofs_probe_success', selector=fs_sel), 'bool', 'Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.', legend='fs={{fs_id}} {{step}}'),
-            panel('Cluster Target Reachability (up)', raw('up', 'job=~"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver"'), 'bool', legend='{{job}} {{instance}}'),
-            panel('Active Alerts in Receiver', f'dingofs_alert_receiver_active_alerts{{cluster=~"$cluster"}}', 'short', legend='{{severity}}'),
-            panel('Observability Capability Matrix', f'dingofs_capability_info{{cluster=~"$cluster"}}', kind='table', description='Unsupported single-node hardware/SDK counters are declared explicitly instead of faking zeros.'),
-            panel('Missing Expected Targets', f'dingofs:expected_target_missing{{cluster=~"$cluster"}}', kind='table'),
+            ], 's', 'True aggregatable PromQL histogram quantiles across clients.', h=9, w=8, legend_calcs=['lastNotNull', 'max']),
+
+            # Row 3: 下钻分析与排障导航 (w=8 x 3, h=9)
+            panel('读流量去向 (本地缓存 / 远端缓存 / 回源)', f'sum by (selected_tier) ({rate("dingofs_cache_read_decisions_total", "role=\"client\",result=\"ok\"")})', 'ops', legend='{{selected_tier}}', h=9, w=8, legend_calcs=['lastNotNull', 'max']),
+            panel('热点目录容量排行 (dirstats)', f'topk(10, max by (dir, source) (dingofs_dir_used_bytes{{{fs_sel}}}))', 'bytes', kind='barchart', legend='{{dir}} ({{source}})', h=9, w=8),
+            text_panel(
+                '遇到问题点这里（按症状下钻）',
+                '### 故障 / 排查直达入口\n'
+                '- **写变慢 / 卡顿** → [Client & 四段写路径](/d/dingofs-p0-client?var-cluster=obs-53-demo)（写缓存 / 上传 / MDS / fsync）\n'
+                '- **读命中低 / 回源** → [Cache & Reactor](/d/dingofs-p0-cache?var-cluster=obs-53-demo) 与 [Backend Store](/d/dingofs-p0-store?var-cluster=obs-53-demo)\n'
+                '- **查谁在跑流量** → [Data Flow & TopN](/d/dingofs-p0-flow?var-cluster=obs-53-demo) ｜ [按需 PID/UID 慢操作](http://10.220.72.100:38103/client-detail)\n'
+                '- **元数据或事务冲突** → [MDS & Metastore](/d/dingofs-p0-mds?var-cluster=obs-53-demo)\n'
+                '- **对比参数 / 漂移** → [Config & Drift](/d/dingofs-p0-config?var-cluster=obs-53-demo) ｜ [全量配置浏览器](http://10.220.72.100:38103/config)\n'
+                '- **告警闭环记录** → [Alertmanager 接收台](http://10.220.72.100:38103/alerts)',
+                h=9, w=8,
+            ),
+
+            # Row 4: 能力边界与目标完整性
+            panel('能力边界声明 (Unsupported 项显式公开)', f'dingofs_capability_info{{cluster=~"$cluster"}}', kind='table', description='Unsupported single-node hardware/SDK counters are declared explicitly instead of faking zeros.',
+                  transformations=[{'id': 'organize', 'options': {'excludeByName': {'Time': True, '__name__': True, 'Value': True, 'job': True, 'cluster': True}, 'indexByName': {'capability': 0, 'status': 1, 'component': 2, 'exported_component': 3, 'instance': 4, 'node': 5}}}],
+                  h=7, w=12),
+            panel('期望目标缺失检查 (有告警即需关注)', f'dingofs:expected_target_missing{{cluster=~"$cluster"}}', kind='table', h=7, w=12),
         ],
+        intro_h=3,
     )
 
     # 2. Client & 4-Stage Write Path

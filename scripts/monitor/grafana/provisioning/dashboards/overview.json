@@ -1,6 +1,6 @@
 {
   "uid": "dingofs-p0-overview",
-  "title": "DingoFS 5.3 / Overview",
+  "title": "DingoFS 5.3 / 总览驾驶舱",
   "schemaVersion": 39,
   "version": 2,
   "tags": [
@@ -88,18 +88,507 @@
       "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。包含读写吞吐与延迟、合成业务探针 SLI、告警闭环状态、分级缓存最终读来源、权威 FS 配额、运行参数与硬件能力声明。 | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail) | [节点运行时配置 (/config)](http://10.220.72.100:38103/config) | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)"
+        "content": "**DingoFS 5.3 集群驾驶舱** · 第一排 **3 秒结论**（容量｜性能｜健康），第二排 **读写趋势**，下钻按症状点对应视图。 | **[客户端高基数排障 (/client-detail)](http://10.220.72.100:38103/client-detail)** | **[运行时配置 (/config)](http://10.220.72.100:38103/config)** | **[告警闭环记录 (/alerts)](http://10.220.72.100:38103/alerts)**"
       },
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 4
+        "h": 3
       },
       "id": 1
     },
     {
-      "title": "Client User Throughput (Read vs Write)",
+      "title": "配额水位",
+      "type": "gauge",
+      "description": "Authoritative FS byte quota utilization from state_exporter.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "max(dingofs_fs_quota_usage_ratio{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "N/A",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.75
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "links": [
+            {
+              "title": "Capacity & Dirstats",
+              "url": "/d/dingofs-p0-capacity"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 3,
+        "h": 5
+      }
+    },
+    {
+      "title": "容量已用 / 配额",
+      "type": "stat",
+      "description": "Authoritative used bytes vs configured hard quota.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum(dingofs_fs_used_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
+          "refId": "A",
+          "legendFormat": "已用",
+          "instant": true
+        },
+        {
+          "expr": "sum(dingofs_fs_quota_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"})",
+          "refId": "B",
+          "legendFormat": "总配额",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "light-blue",
+                "value": null
+              }
+            ]
+          },
+          "links": [
+            {
+              "title": "Capacity & Dirstats",
+              "url": "/d/dingofs-p0-capacity"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 3,
+      "gridPos": {
+        "x": 3,
+        "y": 3,
+        "w": 4,
+        "h": 5
+      }
+    },
+    {
+      "title": "实时读 / 写吞吐",
+      "type": "stat",
+      "description": "Live foreground read/write throughput (excluding isolated probes).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "读"
+        },
+        {
+          "expr": "sum(rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"write\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "写"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "N/A",
+          "links": [
+            {
+              "title": "Client & Write Path",
+              "url": "/d/dingofs-p0-client"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "读"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "写"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 4,
+      "gridPos": {
+        "x": 7,
+        "y": 3,
+        "w": 4,
+        "h": 5
+      }
+    },
+    {
+      "title": "读 / 写 P99 延迟",
+      "type": "stat",
+      "description": "Aggregated P99 client latency.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "A",
+          "legendFormat": "读 P99",
+          "instant": true
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"write\",result=\"ok\"}[$__rate_interval])))",
+          "refId": "B",
+          "legendFormat": "写 P99",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.2
+              }
+            ]
+          },
+          "links": [
+            {
+              "title": "Client & Write Path",
+              "url": "/d/dingofs-p0-client"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "orientation": "vertical",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 11,
+        "y": 3,
+        "w": 4,
+        "h": 5
+      }
+    },
+    {
+      "title": "在线组件",
+      "type": "stat",
+      "description": "Live reachable targets per DingoFS component.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum by (component) (up{cluster=~\"$cluster\",job=\"dingo_obs_metrics\"})",
+          "refId": "A",
+          "legendFormat": "{{component}}",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "links": [
+            {
+              "title": "Host & Health",
+              "url": "/d/dingofs-p0-host"
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 15,
+        "y": 3,
+        "w": 3,
+        "h": 5
+      }
+    },
+    {
+      "title": "业务探针",
+      "type": "stat",
+      "description": "End-to-end synthetic create/write/fsync/read/SHA256 probe.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "min(dingofs_probe_success{cluster=~\"$cluster\",step=\"overall\"})",
+          "refId": "A",
+          "legendFormat": "探针",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "异常",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "正常",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "orientation": "vertical",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 7,
+      "gridPos": {
+        "x": 18,
+        "y": 3,
+        "w": 3,
+        "h": 5
+      }
+    },
+    {
+      "title": "活跃告警",
+      "type": "stat",
+      "description": "Active firing alerts currently held in obs_gateway receiver.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum(dingofs_alert_receiver_active_alerts{cluster=~\"$cluster\"}) or vector(0)",
+          "refId": "A",
+          "legendFormat": "告警",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "links": [
+            {
+              "title": "Alert Receiver UI",
+              "url": "http://10.220.72.100:38103/alerts",
+              "targetBlank": true
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "none",
+        "orientation": "vertical",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 21,
+        "y": 3,
+        "w": 3,
+        "h": 5
+      }
+    },
+    {
+      "title": "读写带宽趋势 (Read vs Write)",
       "type": "timeseries",
       "description": "Successful user VFS bytes excluding isolated probes.",
       "datasource": {
@@ -168,21 +657,20 @@
           "placement": "bottom",
           "calcs": [
             "lastNotNull",
-            "mean",
             "max"
           ]
         }
       },
-      "id": 2,
+      "id": 9,
       "gridPos": {
         "x": 0,
-        "y": 4,
-        "w": 12,
+        "y": 8,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Client User Read / Write / Lookup IOPS",
+      "title": "读写与关键操作 IOPS",
       "type": "timeseries",
       "description": "Foreground VFS operation rate by key operation.",
       "datasource": {
@@ -215,21 +703,20 @@
           "placement": "bottom",
           "calcs": [
             "lastNotNull",
-            "mean",
             "max"
           ]
         }
       },
-      "id": 3,
+      "id": 10,
       "gridPos": {
-        "x": 12,
-        "y": 4,
-        "w": 12,
+        "x": 8,
+        "y": 8,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Client Overall Read/Write Latency P50 / P95 / P99",
+      "title": "读写延迟趋势 (P50 / P99)",
       "type": "timeseries",
       "description": "True aggregatable PromQL histogram quantiles across clients.",
       "datasource": {
@@ -243,13 +730,8 @@
           "legendFormat": "{{op}} P50"
         },
         {
-          "expr": "histogram_quantile(0.95, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\",result=\"ok\"}[$__rate_interval])))",
-          "refId": "B",
-          "legendFormat": "{{op}} P95"
-        },
-        {
           "expr": "histogram_quantile(0.99, sum by (op, le) (rate(dingofs_client_op_latency_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write\",result=\"ok\"}[$__rate_interval])))",
-          "refId": "C",
+          "refId": "B",
           "legendFormat": "{{op}} P99"
         }
       ],
@@ -272,21 +754,20 @@
           "placement": "bottom",
           "calcs": [
             "lastNotNull",
-            "mean",
             "max"
           ]
         }
       },
-      "id": 4,
+      "id": 11,
       "gridPos": {
-        "x": 0,
-        "y": 13,
-        "w": 12,
+        "x": 16,
+        "y": 8,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Client Final Read Source Mix (Unique per Read)",
+      "title": "读流量去向 (本地缓存 / 远端缓存 / 回源)",
       "type": "timeseries",
       "description": "",
       "datasource": {
@@ -319,118 +800,21 @@
           "placement": "bottom",
           "calcs": [
             "lastNotNull",
-            "mean",
             "max"
           ]
         }
       },
-      "id": 5,
-      "gridPos": {
-        "x": 12,
-        "y": 13,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Authoritative FS Byte Quota Utilization",
-      "type": "timeseries",
-      "description": "Polled once from authoritative MDS control plane (never summed across replicas).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_fs_quota_usage_ratio{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
-          "refId": "A",
-          "legendFormat": "{{fs_name}} (fs={{fs_id}})"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "noValue": "N/A",
-          "min": 0,
-          "max": 1,
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ]
-        }
-      },
-      "id": 6,
+      "id": 12,
       "gridPos": {
         "x": 0,
-        "y": 22,
-        "w": 12,
+        "y": 17,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)",
-      "type": "timeseries",
-      "description": "Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_probe_success{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
-          "refId": "A",
-          "legendFormat": "fs={{fs_id}} {{step}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bool",
-          "noValue": "N/A",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ]
-        }
-      },
-      "id": 7,
-      "gridPos": {
-        "x": 12,
-        "y": 22,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Cluster Target Reachability (up)",
-      "type": "timeseries",
+      "title": "热点目录容量排行 (dirstats)",
+      "type": "barchart",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -438,92 +822,52 @@
       },
       "targets": [
         {
-          "expr": "up{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",job=~\"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver\"}",
+          "expr": "topk(10, max by (dir, source) (dingofs_dir_used_bytes{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}))",
           "refId": "A",
-          "legendFormat": "{{job}} {{instance}}"
+          "legendFormat": "{{dir}} ({{source}})",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "bool",
-          "noValue": "N/A",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true
-          }
+          "unit": "bytes",
+          "noValue": "N/A"
         },
         "overrides": []
       },
       "options": {
+        "orientation": "horizontal",
         "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ]
+          "displayMode": "list",
+          "placement": "bottom"
         }
       },
-      "id": 8,
+      "id": 13,
       "gridPos": {
-        "x": 0,
-        "y": 31,
-        "w": 12,
+        "x": 8,
+        "y": 17,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Active Alerts in Receiver",
-      "type": "timeseries",
+      "title": "遇到问题点这里（按症状下钻）",
+      "type": "text",
       "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_alert_receiver_active_alerts{cluster=~\"$cluster\"}",
-          "refId": "A",
-          "legendFormat": "{{severity}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "N/A",
-          "custom": {
-            "lineWidth": 2,
-            "fillOpacity": 15,
-            "showPoints": "never",
-            "spanNulls": true
-          }
-        },
-        "overrides": []
-      },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "lastNotNull",
-            "mean",
-            "max"
-          ]
-        }
+        "mode": "markdown",
+        "content": "### 故障 / 排查直达入口\n- **写变慢 / 卡顿** → [Client & 四段写路径](/d/dingofs-p0-client?var-cluster=obs-53-demo)（写缓存 / 上传 / MDS / fsync）\n- **读命中低 / 回源** → [Cache & Reactor](/d/dingofs-p0-cache?var-cluster=obs-53-demo) 与 [Backend Store](/d/dingofs-p0-store?var-cluster=obs-53-demo)\n- **查谁在跑流量** → [Data Flow & TopN](/d/dingofs-p0-flow?var-cluster=obs-53-demo) ｜ [按需 PID/UID 慢操作](http://10.220.72.100:38103/client-detail)\n- **元数据或事务冲突** → [MDS & Metastore](/d/dingofs-p0-mds?var-cluster=obs-53-demo)\n- **对比参数 / 漂移** → [Config & Drift](/d/dingofs-p0-config?var-cluster=obs-53-demo) ｜ [全量配置浏览器](http://10.220.72.100:38103/config)\n- **告警闭环记录** → [Alertmanager 接收台](http://10.220.72.100:38103/alerts)"
       },
-      "id": 9,
+      "id": 14,
       "gridPos": {
-        "x": 12,
-        "y": 31,
-        "w": 12,
+        "x": 16,
+        "y": 17,
+        "w": 8,
         "h": 9
       }
     },
     {
-      "title": "Observability Capability Matrix",
+      "title": "能力边界声明 (Unsupported 项显式公开)",
       "type": "table",
       "description": "Unsupported single-node hardware/SDK counters are declared explicitly instead of faking zeros.",
       "datasource": {
@@ -549,16 +893,38 @@
       "options": {
         "showHeader": true
       },
-      "id": 10,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "capability": 0,
+              "status": 1,
+              "component": 2,
+              "exported_component": 3,
+              "instance": 4,
+              "node": 5
+            }
+          }
+        }
+      ],
+      "id": 15,
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 26,
         "w": 12,
-        "h": 9
+        "h": 7
       }
     },
     {
-      "title": "Missing Expected Targets",
+      "title": "期望目标缺失检查 (有告警即需关注)",
       "type": "table",
       "description": "",
       "datasource": {
@@ -584,12 +950,12 @@
       "options": {
         "showHeader": true
       },
-      "id": 11,
+      "id": 16,
       "gridPos": {
         "x": 12,
-        "y": 40,
+        "y": 26,
         "w": 12,
-        "h": 9
+        "h": 7
       }
     }
   ],
