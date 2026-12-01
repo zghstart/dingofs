@@ -1,0 +1,457 @@
+{
+  "uid": "dingofs-p0-config",
+  "title": "DingoFS 5.3 / Runtime Config & Drift",
+  "schemaVersion": 39,
+  "version": 2,
+  "tags": [
+    "dingofs",
+    "observability",
+    "5.3"
+  ],
+  "editable": true,
+  "refresh": "15s",
+  "timezone": "browser",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {
+          "selected": true,
+          "text": "Prometheus",
+          "value": "dingofs-prometheus"
+        }
+      },
+      {
+        "name": "cluster",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up, cluster)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node!=\"\"}, node)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "fs_id",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(dingofs_fs_info{cluster=~\"$cluster\"}, fs_id)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      },
+      {
+        "name": "instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "$datasource"
+        },
+        "query": "label_values(up{cluster=~\"$cluster\",node=~\"$node\"}, instance)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "text",
+      "title": "DingoFS 5.3 Observability Guide",
+      "options": {
+        "mode": "markdown",
+        "content": "**运行时关键参数与跨节点漂移检查**。白名单高价值参数定期采集自 `client / cache / mds` 的 `/flags?console=1`，所有 AK / SK / secret / token / password 已强制过滤或脱敏，无需登录服务器即可直接对比。 | **[打开全量可搜索配置浏览器 (/config)](http://10.220.72.100:38103/config)**"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "id": 1
+    },
+    {
+      "title": "Cross-Node Config Drift Detector",
+      "type": "table",
+      "description": "Shows any parameter whose active value differs across nodes of the same component.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "count by (cluster, component, key) (count by (cluster, component, key, value) (dingofs_runtime_config_info{cluster=~\"$cluster\"})) > 1",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 10
+      }
+    },
+    {
+      "title": "Non-Default Tuned Parameters (All Components)",
+      "type": "table",
+      "description": "All whitelisted flags explicitly overridden away from their compiled default.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_runtime_config_info{cluster=~\"$cluster\",is_default=\"false\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 3,
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 24,
+        "h": 10
+      }
+    },
+    {
+      "title": "dingo-client Core Runtime Configuration",
+      "type": "table",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_runtime_config_info{cluster=~\"$cluster\",component=\"client\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 4,
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 10
+      }
+    },
+    {
+      "title": "dingo-cache Core Runtime Configuration",
+      "type": "table",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_runtime_config_info{cluster=~\"$cluster\",component=\"cache\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 10
+      }
+    },
+    {
+      "title": "dingo-mds Core Runtime Configuration",
+      "type": "table",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_runtime_config_info{cluster=~\"$cluster\",component=\"mds\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 10
+      }
+    }
+  ],
+  "links": [
+    {
+      "title": "Overview",
+      "type": "link",
+      "url": "/d/dingofs-p0-overview",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Client & Write",
+      "type": "link",
+      "url": "/d/dingofs-p0-client",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "MDS & Txn",
+      "type": "link",
+      "url": "/d/dingofs-p0-mds",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Cache & Reactor",
+      "type": "link",
+      "url": "/d/dingofs-p0-cache",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Backend Store",
+      "type": "link",
+      "url": "/d/dingofs-p0-store",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Capacity & Dirstats",
+      "type": "link",
+      "url": "/d/dingofs-p0-capacity",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Data Flow & TopN",
+      "type": "link",
+      "url": "/d/dingofs-p0-flow",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Host & Health",
+      "type": "link",
+      "url": "/d/dingofs-p0-host",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Config & Drift",
+      "type": "link",
+      "url": "/d/dingofs-p0-config",
+      "includeVars": true,
+      "keepTime": true
+    }
+  ]
+}

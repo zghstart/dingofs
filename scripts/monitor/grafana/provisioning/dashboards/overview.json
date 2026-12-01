@@ -88,7 +88,7 @@
       "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。包含合成业务探针 SLI、告警闭环状态、聚合作业 P99 延迟、分级缓存最终读来源、权威 FS 配额与硬件/云原生能力声明。 | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail) | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)"
+        "content": "**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。包含读写吞吐与延迟、合成业务探针 SLI、告警闭环状态、分级缓存最终读来源、权威 FS 配额、运行参数与硬件能力声明。 | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail) | [节点运行时配置 (/config)](http://10.220.72.100:38103/config) | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)"
       },
       "gridPos": {
         "x": 0,
@@ -97,114 +97,6 @@
         "h": 4
       },
       "id": 1
-    },
-    {
-      "title": "Cluster Target Reachability (up)",
-      "type": "timeseries",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "up{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",job=~\"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver\"}",
-          "refId": "A",
-          "legendFormat": "{{job}} {{instance}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bool",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 2,
-      "gridPos": {
-        "x": 0,
-        "y": 4,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)",
-      "type": "timeseries",
-      "description": "Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_probe_success{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
-          "refId": "A",
-          "legendFormat": "fs={{fs_id}} {{step}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bool",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 3,
-      "gridPos": {
-        "x": 12,
-        "y": 4,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Active Alerts in Receiver",
-      "type": "timeseries",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "dingofs_alert_receiver_active_alerts{cluster=~\"$cluster\"}",
-          "refId": "A",
-          "legendFormat": "{{severity}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
-      },
-      "id": 4,
-      "gridPos": {
-        "x": 0,
-        "y": 13,
-        "w": 12,
-        "h": 9
-      }
     },
     {
       "title": "Client User Throughput (Read vs Write)",
@@ -229,20 +121,109 @@
       "fieldConfig": {
         "defaults": {
           "unit": "Bps",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "write"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Client User Read / Write / Lookup IOPS",
+      "type": "timeseries",
+      "description": "Foreground VFS operation rate by key operation.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum by (op) (rate(dingofs_client_op_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=~\"read|write|lookup|fsync\",result=\"ok\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{op}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 5,
+      "id": 3,
       "gridPos": {
         "x": 12,
-        "y": 13,
+        "y": 4,
         "w": 12,
         "h": 9
       }
@@ -275,20 +256,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 6,
+      "id": 4,
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 13,
         "w": 12,
         "h": 9
       }
@@ -311,20 +303,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 7,
+      "id": 5,
       "gridPos": {
         "x": 12,
-        "y": 22,
+        "y": 13,
         "w": 12,
         "h": 9
       }
@@ -349,19 +352,171 @@
           "unit": "percentunit",
           "noValue": "N/A",
           "min": 0,
-          "max": 1
+          "max": 1,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)",
+      "type": "timeseries",
+      "description": "Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_probe_success{cluster=~\"$cluster\",fs_id=~\"$fs_id\"}",
+          "refId": "A",
+          "legendFormat": "fs={{fs_id}} {{step}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bool",
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "id": 7,
+      "gridPos": {
+        "x": 12,
+        "y": 22,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Cluster Target Reachability (up)",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "up{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",job=~\"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver\"}",
+          "refId": "A",
+          "legendFormat": "{{job}} {{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bool",
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
       "id": 8,
       "gridPos": {
         "x": 0,
+        "y": 31,
+        "w": 12,
+        "h": 9
+      }
+    },
+    {
+      "title": "Active Alerts in Receiver",
+      "type": "timeseries",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_alert_receiver_active_alerts{cluster=~\"$cluster\"}",
+          "refId": "A",
+          "legendFormat": "{{severity}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 12,
         "y": 31,
         "w": 12,
         "h": 9
@@ -393,42 +548,6 @@
       },
       "options": {
         "showHeader": true
-      },
-      "id": 9,
-      "gridPos": {
-        "x": 12,
-        "y": 31,
-        "w": 12,
-        "h": 9
-      }
-    },
-    {
-      "title": "Top 10 Client Instances by Read Throughput",
-      "type": "timeseries",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "$datasource"
-      },
-      "targets": [
-        {
-          "expr": "topk(10, sum by (cluster, node, instance) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\"}[$__rate_interval])))",
-          "refId": "A",
-          "legendFormat": "{{node}} {{instance}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "Bps",
-          "noValue": "N/A"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        }
       },
       "id": 10,
       "gridPos": {
@@ -528,6 +647,13 @@
       "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Config & Drift",
+      "type": "link",
+      "url": "/d/dingofs-p0-config",
       "includeVars": true,
       "keepTime": true
     }

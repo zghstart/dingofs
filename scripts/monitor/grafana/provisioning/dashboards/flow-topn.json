@@ -190,14 +190,25 @@
       "fieldConfig": {
         "defaults": {
           "unit": "Bps",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
       "id": 4,
@@ -226,14 +237,25 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
       "id": 5,
@@ -351,6 +373,12 @@
         "defaults": {
           "unit": "short",
           "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          },
           "links": [
             {
               "title": "Open On-Demand Client Detail (UID/PID/Slow-Ops)",
@@ -364,7 +392,12 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
       "id": 8,
@@ -394,6 +427,12 @@
         "defaults": {
           "unit": "ops",
           "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          },
           "links": [
             {
               "title": "Open On-Demand Client Detail (UID/PID/Slow-Ops)",
@@ -407,7 +446,12 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
       "id": 9,
@@ -473,6 +517,13 @@
       "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Config & Drift",
+      "type": "link",
+      "url": "/d/dingofs-p0-config",
       "includeVars": true,
       "keepTime": true
     }

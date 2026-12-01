@@ -14,9 +14,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 from pathlib import Path
+import sys
 import threading
 import time
 import urllib.request
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtime_config  # noqa: E402
 
 LOG = logging.getLogger('dingofs.obs_gateway')
 MAX_ALERT_HISTORY = 256
@@ -139,6 +143,125 @@ class ClientDetailFetcher:
         return {'clients': clients, 'fetched_at': time.time()}
 
 
+class ConfigFetcher:
+    def __init__(self, targets_path=None, static_targets=None, flags_fetcher=None):
+        self.targets_path = Path(targets_path) if targets_path else None
+        self.static_targets = list(static_targets or [])
+        self.flags_fetcher = flags_fetcher or runtime_config.fetch_target_flags
+
+    def fetch_all(self):
+        entries = runtime_config.load_targets_for_config(self.targets_path, self.static_targets)
+        targets = []
+        values_by_comp_key = {}
+        for entry in entries:
+            try:
+                flags = self.flags_fetcher(entry['target'])
+                targets.append({
+                    'target': entry['target'],
+                    'component': entry['component'],
+                    'node': entry['node'],
+                    'fs_id': entry['fs_id'],
+                    'ok': True,
+                    'flags': flags,
+                })
+                for item in flags:
+                    if not item.get('redacted'):
+                        values_by_comp_key.setdefault((entry['component'], item['key']), set()).add(item['value'])
+            except Exception as err:
+                targets.append({
+                    'target': entry['target'],
+                    'component': entry['component'],
+                    'node': entry['node'],
+                    'fs_id': entry['fs_id'],
+                    'ok': False,
+                    'error': str(err),
+                    'flags': [],
+                })
+        drifted_keys = sorted(
+            f'{comp}:{key}'
+            for (comp, key), vals in values_by_comp_key.items()
+            if len(vals) > 1
+        )
+        return {
+            'targets': targets,
+            'drifted_keys': drifted_keys,
+            'fetched_at': time.time(),
+        }
+
+
+def render_config_html(bundle):
+    rows = []
+    drifted = set(bundle.get('drifted_keys') or [])
+    for t in bundle.get('targets', []):
+        comp = str(t.get('component', ''))
+        node = str(t.get('node', ''))
+        addr = str(t.get('target', ''))
+        if not t.get('ok'):
+            err = html.escape(str(t.get('error', 'unreachable')))
+            rows.append(
+                f'<tr data-comp="{html.escape(comp)}" data-tuned="true" data-drift="false">'
+                f'<td>{html.escape(comp)}</td><td>{html.escape(node)}</td><td><code>{html.escape(addr)}</code></td>'
+                f'<td colspan="4" style="color:#f87171">抓取失败: {err}</td></tr>'
+            )
+            continue
+        for f in t.get('flags', []):
+            key = str(f.get('key', ''))
+            is_def = bool(f.get('is_default', True))
+            is_drift = f'{comp}:{key}' in drifted
+            val = html.escape(str(f.get('value', '')))
+            dflt = html.escape(str(f.get('default', '')))
+            desc = html.escape(str(f.get('description', '')))
+            badge = '' if is_def else '<span style="background:#0284c7;color:#fff;padding:1px 6px;border-radius:4px;font-size:11px;margin-left:6px">tuned</span>'
+            drift_badge = '<span style="background:#dc2626;color:#fff;padding:1px 6px;border-radius:4px;font-size:11px;margin-left:6px">drift</span>' if is_drift else ''
+            rows.append(
+                f'<tr data-comp="{html.escape(comp)}" data-tuned="{"false" if is_def else "true"}" data-drift="{"true" if is_drift else "false"}">'
+                f'<td><b>{html.escape(comp)}</b></td><td>{html.escape(node)}</td><td><code>{html.escape(addr)}</code></td>'
+                f'<td><code>{html.escape(key)}</code>{badge}{drift_badge}</td>'
+                f'<td><code>{val}</code></td><td><small style="color:#94a3b8"><code>{dflt}</code></small></td>'
+                f'<td><small style="color:#94a3b8">{desc}</small></td></tr>'
+            )
+    tbody = ''.join(rows) or '<tr><td colspan="7">未发现可查询的 client/cache/mds 实例</td></tr>'
+    return f'''<!doctype html>
+<html><head><meta charset="utf-8"><title>DingoFS 5.3 Runtime Config</title>
+<style>body{{font-family:system-ui,sans-serif;margin:24px;background:#0f172a;color:#e2e8f0}}
+table{{border-collapse:collapse;width:100%;background:#1e293b;margin-top:12px}}
+th,td{{border:1px solid #334155;padding:6px 10px;text-align:left;vertical-align:top}}
+th{{background:#0f172a;position:sticky;top:0}} a{{color:#38bdf8}}
+input,select,label{{margin-right:12px;font-size:14px}}
+input[type=text],select{{background:#1e293b;color:#e2e8f0;border:1px solid #475569;padding:5px 8px;border-radius:4px}}</style></head>
+<body><h2>DingoFS 5.3 节点运行时配置浏览器 (Redacted gflags)</h2>
+<p>实时拉取各节点 <code>/flags?console=1</code>，密钥字段已自动脱敏为 <code>[REDACTED]</code>；无需再 SSH 登录服务器查看参数。
+| <a href="/client-detail">按需客户端明细 (/client-detail)</a> | <a href="/alerts">告警闭环历史 (/alerts)</a> | <a href="/api/config">JSON (/api/config)</a></p>
+<div>
+  <input id="q" type="text" placeholder="搜索参数名 / 值 / 说明..." oninput="filterRows()" style="width:280px">
+  <select id="comp" onchange="filterRows()">
+    <option value="all">全部组件 (All)</option>
+    <option value="client">client</option>
+    <option value="cache">cache</option>
+    <option value="mds">mds</option>
+  </select>
+  <label><input id="tuned" type="checkbox" onchange="filterRows()"> 仅看非默认配置 (tuned)</label>
+  <label><input id="drift" type="checkbox" onchange="filterRows()"> 仅看跨节点差异 (drift)</label>
+</div>
+<table><thead><tr><th>组件</th><th>节点</th><th>实例</th><th>参数名</th><th>当前值</th><th>默认值</th><th>说明</th></tr></thead>
+<tbody id="tb">{tbody}</tbody></table>
+<script>
+function filterRows() {{
+  const q = document.getElementById('q').value.toLowerCase();
+  const comp = document.getElementById('comp').value;
+  const tuned = document.getElementById('tuned').checked;
+  const drift = document.getElementById('drift').checked;
+  for (const tr of document.getElementById('tb').rows) {{
+    const okComp = comp === 'all' || tr.dataset.comp === comp;
+    const okTuned = !tuned || tr.dataset.tuned === 'true';
+    const okDrift = !drift || tr.dataset.drift === 'true';
+    const okText = !q || tr.innerText.toLowerCase().includes(q);
+    tr.style.display = (okComp && okTuned && okDrift && okText) ? '' : 'none';
+  }}
+}}
+</script></body></html>'''
+
+
 def render_alerts_html(snap):
     rows = []
     for item in snap['history']:
@@ -163,7 +286,7 @@ table{{border-collapse:collapse;width:100%;background:#1e293b}}
 th,td{{border:1px solid #334155;padding:8px 10px;text-align:left;vertical-align:top}}
 th{{background:#0f172a}} a{{color:#38bdf8}}</style></head>
 <body><h2>DingoFS 5.3 告警闭环接收台 (Alertmanager v2 Receiver)</h2>
-<p>当前 Active Firing: <b>{snap['active_count']}</b> | <a href="/client-detail">按需客户端高基数排障视图</a> | <a href="/api/v2/alerts">JSON (/api/v2/alerts)</a></p>
+<p>当前 Active Firing: <b>{snap['active_count']}</b> | <a href="/client-detail">按需客户端高基数排障视图</a> | <a href="/config">节点运行时配置 (/config)</a> | <a href="/api/v2/alerts">JSON (/api/v2/alerts)</a></p>
 <table><thead><tr><th>接收时间</th><th>状态</th><th>级别</th><th>告警名</th><th>摘要与说明</th><th>标签</th></tr></thead>
 <tbody>{table}</tbody></table></body></html>'''
 
@@ -202,12 +325,13 @@ table{{border-collapse:collapse;width:100%;margin-bottom:24px;background:#1e293b
 th,td{{border:1px solid #334155;padding:6px 10px;text-align:left}}
 th{{background:#0f172a}} a{{color:#38bdf8}}</style></head>
 <body><h2>DingoFS 5.3 受控高基数客户端排障视图 (On-Demand UID/PID/Inode/Slow-Op Ring Buffer)</h2>
-<p>高基数维度保存在客户端进程环形缓冲区内按需拉取，不进入 Prometheus 时序索引。 | <a href="/alerts">告警接收历史</a> | <a href="/api/client-detail">JSON (/api/client-detail)</a></p>
+<p>高基数维度保存在客户端进程环形缓冲区内按需拉取，不进入 Prometheus 时序索引。 | <a href="/config">节点运行时配置 (/config)</a> | <a href="/alerts">告警接收历史</a> | <a href="/api/client-detail">JSON (/api/client-detail)</a></p>
 {body}</body></html>'''
 
 
-def make_server(store, fetcher, listen):
+def make_server(store, fetcher, listen, config_fetcher=None):
     host, port = listen.rsplit(':', 1)
+    cfg_fetcher = config_fetcher or ConfigFetcher()
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, ctype, body_bytes):
@@ -229,6 +353,10 @@ def make_server(store, fetcher, listen):
                 self._send(200, 'text/html; charset=utf-8', render_alerts_html(store.snapshot()).encode('utf-8'))
             elif path == '/api/client-detail':
                 self._send(200, 'application/json', json.dumps(fetcher.fetch_all()).encode('utf-8'))
+            elif path == '/api/config':
+                self._send(200, 'application/json', json.dumps(cfg_fetcher.fetch_all()).encode('utf-8'))
+            elif path == '/config':
+                self._send(200, 'text/html; charset=utf-8', render_config_html(cfg_fetcher.fetch_all()).encode('utf-8'))
             elif path in ('/client-detail', '/'):
                 self._send(200, 'text/html; charset=utf-8', render_client_detail_html(fetcher.fetch_all()).encode('utf-8'))
             else:
@@ -266,7 +394,8 @@ def main():
 
     store = AlertReceiverStore(cluster=args.cluster)
     fetcher = ClientDetailFetcher(targets_path=args.targets_path, static_clients=args.client)
-    server = make_server(store, fetcher, args.listen)
+    cfg_fetcher = ConfigFetcher(targets_path=args.targets_path)
+    server = make_server(store, fetcher, args.listen, config_fetcher=cfg_fetcher)
     LOG.info('obs_gateway listening on %s', args.listen)
     try:
         while True:

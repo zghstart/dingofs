@@ -20,6 +20,7 @@ def load_mod(name, filename):
 state_mod = load_mod('state_exporter', 'state_exporter.py')
 gw_mod = load_mod('obs_gateway', 'obs_gateway.py')
 dash_mod = load_mod('generate_dashboards', 'generate_dashboards.py')
+cfg_mod = load_mod('runtime_config', 'runtime_config.py')
 
 
 class Obs53Tests(unittest.TestCase):
@@ -89,7 +90,7 @@ class Obs53Tests(unittest.TestCase):
         dash_mod.main()
         dash_dir = MON_DIR / 'grafana/provisioning/dashboards'
         for name in ['overview.json', 'p0-client.json', 'p0-mds.json', 'p0-cache.json',
-                     'store.json', 'capacity.json', 'flow-topn.json', 'host.json']:
+                     'store.json', 'capacity.json', 'flow-topn.json', 'host.json', 'config.json']:
             data = json.loads((dash_dir / name).read_text())
             self.assertIn('templating', data)
             ds_vars = [v for v in data['templating']['list'] if v['name'] == 'datasource']
@@ -97,6 +98,58 @@ class Obs53Tests(unittest.TestCase):
         host = json.loads((dash_dir / 'host.json').read_text())
         bthread = next(p for p in host['panels'] if 'bthread' in p['title'])
         self.assertNotIn('max', bthread['fieldConfig']['defaults'])
+
+    def test_runtime_config_parser_exporter_and_gateway_redaction(self):
+        sample_flags = (
+            'cache_size_mb | 128 (default:102400) | cache size in mb | /src/disk_cache.cc\n'
+            'fuse_enable_direct_io (R) | true (default:false) | direct io | /src/fuse_server.cc\n'
+            'vfs_memory_fs_s3_ak | SECRET_AK_123 | s3 ak | /src/client.cc\n'
+            'vfs_memory_fs_s3_sk | SECRET_SK_456 | s3 sk | /src/client.cc\n'
+            'admin_password | mypass | pwd | /src/auth.cc\n'
+        )
+        parsed = cfg_mod.parse_brpc_flags(sample_flags)
+        by_key = {f['key']: f for f in parsed}
+        self.assertEqual(by_key['cache_size_mb']['value'], '128')
+        self.assertFalse(by_key['cache_size_mb']['is_default'])
+        self.assertEqual(by_key['vfs_memory_fs_s3_ak']['value'], '[REDACTED]')
+        self.assertEqual(by_key['vfs_memory_fs_s3_sk']['value'], '[REDACTED]')
+        self.assertEqual(by_key['admin_password']['value'], '[REDACTED]')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp) / 'targets.json'
+            tpath.write_text(json.dumps([
+                {'targets': ['10.0.0.2:38900'], 'labels': {'component': 'client', 'node': 'n1', 'cluster': 'c53'}},
+            ]))
+            exp = state_mod.StateAndProbeExporter(
+                cluster='c53',
+                targets_path=tpath,
+                flags_fetcher=lambda _addr: parsed,
+            )
+            exp.refresh_once()
+            mtext = exp.metrics()
+            self.assertIn('dingofs_runtime_config_info{category="cache",cluster="c53",component="client",instance="10.0.0.2:38900",is_default="false",key="cache_size_mb",node="n1",value="128"} 1', mtext)
+            self.assertNotIn('SECRET_AK_123', mtext)
+            self.assertNotIn('vfs_memory_fs_s3_ak', mtext)
+
+            store = gw_mod.AlertReceiverStore(cluster='c53')
+            fetcher = gw_mod.ClientDetailFetcher()
+            cfg_fetcher = gw_mod.ConfigFetcher(targets_path=tpath, flags_fetcher=lambda _addr: parsed)
+            srv = gw_mod.make_server(store, fetcher, '127.0.0.1:0', config_fetcher=cfg_fetcher)
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+
+            with urlopen(f'http://127.0.0.1:{srv.server_port}/api/config') as resp:
+                self.assertEqual(resp.status, 200)
+                payload = json.loads(resp.read().decode())
+            self.assertEqual(len(payload['targets']), 1)
+            api_flags = {f['key']: f['value'] for f in payload['targets'][0]['flags']}
+            self.assertEqual(api_flags['vfs_memory_fs_s3_ak'], '[REDACTED]')
+            self.assertNotIn('SECRET_AK_123', json.dumps(payload))
+
+            with urlopen(f'http://127.0.0.1:{srv.server_port}/config') as hresp:
+                html_text = hresp.read().decode()
+            self.assertIn('cache_size_mb', html_text)
+            self.assertIn('[REDACTED]', html_text)
 
 
 if __name__ == '__main__':

@@ -88,7 +88,7 @@
       "title": "DingoFS 5.3 Observability Guide",
       "options": {
         "mode": "markdown",
-        "content": "**客户端 VFS 与四段写路径**。所有 28 类 VFS 操作均基于最终 Status 自动判定成功/失败，彻底消除提前 return 漏记失败问题；合成业务探针（`.dingofs_obs_probe`）已单独分流，不污染用户延迟和错误率。"
+        "content": "**客户端 VFS、读写吞吐与四段写路径**。所有 28 类 VFS 操作均基于最终 Status 自动判定成功/失败，彻底消除提前 return 漏记失败问题；合成业务探针（`.dingofs_obs_probe`）已单独分流，不污染用户延迟和错误率；底部附关键运行时参数表。"
       },
       "gridPos": {
         "x": 0,
@@ -97,6 +97,89 @@
         "h": 4
       },
       "id": 1
+    },
+    {
+      "title": "Client User Throughput (Read vs Write)",
+      "type": "timeseries",
+      "description": "Successful user VFS bytes excluding isolated probes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "sum by (cluster) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"read\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "read"
+        },
+        {
+          "expr": "sum by (cluster) (rate(dingofs_client_io_bytes_total{cluster=~\"$cluster\",node=~\"$node\",instance=~\"$instance\",op=\"write\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "write"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "write"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
+        }
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      }
     },
     {
       "title": "User VFS Operations QPS by Op & Result",
@@ -117,6 +200,12 @@
         "defaults": {
           "unit": "ops",
           "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          },
           "links": [
             {
               "title": "Open On-Demand Client Detail (UID/PID/Slow-Ops)",
@@ -130,12 +219,17 @@
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 2,
+      "id": 3,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 4,
         "w": 12,
         "h": 9
@@ -159,20 +253,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 3,
+      "id": 4,
       "gridPos": {
-        "x": 12,
-        "y": 4,
+        "x": 0,
+        "y": 13,
         "w": 12,
         "h": 9
       }
@@ -200,19 +305,30 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 4,
+      "id": 5,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 13,
         "w": 12,
         "h": 9
@@ -241,20 +357,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 5,
+      "id": 6,
       "gridPos": {
-        "x": 12,
-        "y": 13,
+        "x": 0,
+        "y": 22,
         "w": 12,
         "h": 9
       }
@@ -277,19 +404,30 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 6,
+      "id": 7,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 22,
         "w": 12,
         "h": 9
@@ -313,20 +451,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 7,
+      "id": 8,
       "gridPos": {
-        "x": 12,
-        "y": 22,
+        "x": 0,
+        "y": 31,
         "w": 12,
         "h": 9
       }
@@ -349,19 +498,30 @@
       "fieldConfig": {
         "defaults": {
           "unit": "bytes",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 8,
+      "id": 9,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 31,
         "w": 12,
         "h": 9
@@ -385,20 +545,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "s",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 9,
+      "id": 10,
       "gridPos": {
-        "x": 12,
-        "y": 31,
+        "x": 0,
+        "y": 40,
         "w": 12,
         "h": 9
       }
@@ -421,19 +592,30 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 10,
+      "id": 11,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 40,
         "w": 12,
         "h": 9
@@ -467,20 +649,31 @@
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 11,
+      "id": 12,
       "gridPos": {
-        "x": 12,
-        "y": 40,
+        "x": 0,
+        "y": 49,
         "w": 12,
         "h": 9
       }
@@ -513,22 +706,91 @@
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "noValue": "N/A"
+          "noValue": "N/A",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 15,
+            "showPoints": "never",
+            "spanNulls": true
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
           "displayMode": "table",
-          "placement": "bottom"
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "mean",
+            "max"
+          ]
         }
       },
-      "id": 12,
+      "id": 13,
       "gridPos": {
-        "x": 0,
+        "x": 12,
         "y": 49,
         "w": 12,
         "h": 9
+      }
+    },
+    {
+      "title": "dingo-client Runtime Config (Key Flags)",
+      "type": "table",
+      "description": "Curated non-secret operational flags from client /flags. Full flags at obs_gateway /config.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "$datasource"
+      },
+      "targets": [
+        {
+          "expr": "dingofs_runtime_config_info{cluster=~\"$cluster\",component=\"client\"}",
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "N/A"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "cluster": true
+            },
+            "indexByName": {
+              "key": 0,
+              "value": 1,
+              "is_default": 2,
+              "category": 3,
+              "component": 4,
+              "instance": 5,
+              "node": 6
+            }
+          }
+        }
+      ],
+      "id": 14,
+      "gridPos": {
+        "x": 0,
+        "y": 58,
+        "w": 24,
+        "h": 10
       }
     }
   ],
@@ -586,6 +848,13 @@
       "title": "Host & Health",
       "type": "link",
       "url": "/d/dingofs-p0-host",
+      "includeVars": true,
+      "keepTime": true
+    },
+    {
+      "title": "Config & Drift",
+      "type": "link",
+      "url": "/d/dingofs-p0-config",
       "includeVars": true,
       "keepTime": true
     }

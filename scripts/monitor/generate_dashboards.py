@@ -39,7 +39,7 @@ def hist_q(name, q, group_by='cluster', extra='', selector=SELECT):
 
 
 def panel(title, expressions, unit='short', description='', kind='timeseries',
-          legend='{{instance}}', bounded_ratio=None, links=None, transformations=None, h=9):
+          legend='{{instance}}', bounded_ratio=None, links=None, transformations=None, h=9, w=12, overrides=None):
     if isinstance(expressions, str):
         expressions = [(expressions, legend)]
     defaults = dict(unit=unit, noValue='N/A')
@@ -47,6 +47,8 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
         defaults.update(min=0, max=1)
     elif bounded_ratio is False:
         defaults.update(min=0)
+    if kind == 'timeseries':
+        defaults['custom'] = dict(lineWidth=2, fillOpacity=15, showPoints='never', spanNulls=True)
     targets = []
     for i, (q, leg) in enumerate(expressions):
         target = dict(expr=q, refId=chr(65 + i), legendFormat=leg)
@@ -63,11 +65,12 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
         description=description,
         datasource=DS,
         targets=targets,
-        fieldConfig=dict(defaults=defaults, overrides=[]),
+        fieldConfig=dict(defaults=defaults, overrides=overrides or []),
         _row_h=h,
+        _row_w=w,
     )
     if kind == 'timeseries':
-        result['options'] = dict(legend=dict(displayMode='table', placement='bottom'))
+        result['options'] = dict(legend=dict(displayMode='table', placement='bottom', calcs=['lastNotNull', 'mean', 'max']))
     elif kind == 'table':
         result['options'] = dict(showHeader=True)
     elif kind == 'barchart':
@@ -75,6 +78,37 @@ def panel(title, expressions, unit='short', description='', kind='timeseries',
     if transformations:
         result['transformations'] = transformations
     return result
+
+
+def config_table_panel(title, component=None, expr_override=None, description='', h=10, w=24):
+    expr = expr_override or (
+        f'dingofs_runtime_config_info{{cluster=~"$cluster",component="{component}"}}'
+        if component
+        else 'dingofs_runtime_config_info{cluster=~"$cluster"}'
+    )
+    return panel(
+        title,
+        expr,
+        kind='table',
+        description=description,
+        transformations=[{
+            'id': 'organize',
+            'options': {
+                'excludeByName': {'Time': True, '__name__': True, 'Value': True, 'job': True, 'cluster': True},
+                'indexByName': {
+                    'key': 0,
+                    'value': 1,
+                    'is_default': 2,
+                    'category': 3,
+                    'component': 4,
+                    'instance': 5,
+                    'node': 6,
+                },
+            },
+        }],
+        h=h,
+        w=w,
+    )
 
 
 def finish(filename, uid, title, banner_md, panels):
@@ -86,14 +120,24 @@ def finish(filename, uid, title, banner_md, panels):
         id=1,
     )
     result = [intro]
+    x = 0
     y = 4
-    for row_idx in range(0, len(panels), 2):
-        row_panels = panels[row_idx:row_idx + 2]
-        row_h = max(p.pop('_row_h', 9) for p in row_panels)
-        for col_idx, p in enumerate(row_panels):
-            p.update(id=row_idx + col_idx + 2, gridPos=dict(x=col_idx * 12, y=y, w=12, h=row_h))
-            result.append(p)
-        y += row_h
+    row_h = 0
+    for idx, p in enumerate(panels):
+        ph = p.pop('_row_h', 9)
+        pw = p.pop('_row_w', 12)
+        if x + pw > 24:
+            y += row_h
+            x = 0
+            row_h = 0
+        p.update(id=idx + 2, gridPos=dict(x=x, y=y, w=pw, h=ph))
+        result.append(p)
+        x += pw
+        row_h = max(row_h, ph)
+        if x >= 24:
+            y += row_h
+            x = 0
+            row_h = 0
     dashboard = dict(
         uid=uid,
         title=title,
@@ -130,6 +174,7 @@ def finish(filename, uid, title, banner_md, panels):
         ('capacity', 'Capacity & Dirstats'),
         ('flow', 'Data Flow & TopN'),
         ('host', 'Host & Health'),
+        ('config', 'Config & Drift'),
     ]
     dashboard['links'] = [
         dict(title=label, type='link', url=f'/d/dingofs-p0-{slug}', includeVars=True, keepTime=True)
@@ -150,22 +195,33 @@ def main():
         targetBlank=True,
     )]
 
+    rw_overrides = [
+        {
+            'matcher': {'id': 'byName', 'options': 'read'},
+            'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': 'green'}}],
+        },
+        {
+            'matcher': {'id': 'byName', 'options': 'write'},
+            'properties': [{'id': 'color', 'value': {'mode': 'fixed', 'fixedColor': 'orange'}}],
+        },
+    ]
+
     # 1. Overview
     finish(
         'overview.json',
         'dingofs-p0-overview',
         'DingoFS 5.3 / Overview',
         '**DingoFS 5.3 可观测总览（P0 审计修复 + P1 核心定位 + P2 单机可落地视图）**。'
-        '包含合成业务探针 SLI、告警闭环状态、聚合作业 P99 延迟、分级缓存最终读来源、权威 FS 配额与硬件/云原生能力声明。'
-        ' | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail) | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)',
+        '包含读写吞吐与延迟、合成业务探针 SLI、告警闭环状态、分级缓存最终读来源、权威 FS 配额、运行参数与硬件能力声明。'
+        ' | [按需客户端明细 (/client-detail)](http://10.220.72.100:38103/client-detail)'
+        ' | [节点运行时配置 (/config)](http://10.220.72.100:38103/config)'
+        ' | [告警闭环历史 (/alerts)](http://10.220.72.100:38103/alerts)',
         [
-            panel('Cluster Target Reachability (up)', raw('up', 'job=~"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver"'), 'bool', legend='{{job}} {{instance}}'),
-            panel('Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)', raw('dingofs_probe_success', selector=fs_sel), 'bool', 'Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.', legend='fs={{fs_id}} {{step}}'),
-            panel('Active Alerts in Receiver', f'dingofs_alert_receiver_active_alerts{{cluster=~"$cluster"}}', 'short', legend='{{severity}}'),
             panel('Client User Throughput (Read vs Write)', [
                 (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"read\"")})', 'read'),
                 (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"write\"")})', 'write'),
-            ], 'Bps', 'Successful user VFS bytes excluding isolated probes.'),
+            ], 'Bps', 'Successful user VFS bytes excluding isolated probes.', overrides=rw_overrides),
+            panel('Client User Read / Write / Lookup IOPS', f'sum by (op) ({rate("dingofs_client_op_total", "op=~\"read|write|lookup|fsync\",result=\"ok\"")})', 'ops', 'Foreground VFS operation rate by key operation.', legend='{{op}}'),
             panel('Client Overall Read/Write Latency P50 / P95 / P99', [
                 (hist_q('dingofs_client_op_latency_seconds', 0.50, 'op', 'op=~"read|write",result="ok"'), '{{op}} P50'),
                 (hist_q('dingofs_client_op_latency_seconds', 0.95, 'op', 'op=~"read|write",result="ok"'), '{{op}} P95'),
@@ -173,8 +229,10 @@ def main():
             ], 's', 'True aggregatable PromQL histogram quantiles across clients.'),
             panel('Client Final Read Source Mix (Unique per Read)', f'sum by (selected_tier) ({rate("dingofs_cache_read_decisions_total", "role=\"client\",result=\"ok\"")})', 'ops', legend='{{selected_tier}}'),
             panel('Authoritative FS Byte Quota Utilization', f'dingofs_fs_quota_usage_ratio{{{fs_sel}}}', 'percentunit', 'Polled once from authoritative MDS control plane (never summed across replicas).', legend='{{fs_name}} (fs={{fs_id}})'),
+            panel('Synthetic Business Probe SLI (Create/Write/Fsync/Read/SHA256)', raw('dingofs_probe_success', selector=fs_sel), 'bool', 'Isolated synthetic probe under .dingofs_obs_probe; excluded from user op counters.', legend='fs={{fs_id}} {{step}}'),
+            panel('Cluster Target Reachability (up)', raw('up', 'job=~"dingo_obs_metrics|dingofs-node|dingofs-state-probe|dingofs-alert-receiver"'), 'bool', legend='{{job}} {{instance}}'),
+            panel('Active Alerts in Receiver', f'dingofs_alert_receiver_active_alerts{{cluster=~"$cluster"}}', 'short', legend='{{severity}}'),
             panel('Observability Capability Matrix', f'dingofs_capability_info{{cluster=~"$cluster"}}', kind='table', description='Unsupported single-node hardware/SDK counters are declared explicitly instead of faking zeros.'),
-            panel('Top 10 Client Instances by Read Throughput', f'topk(10, sum by (cluster, node, instance) ({rate("dingofs_client_io_bytes_total", "op=\"read\"")}))', 'Bps', legend='{{node}} {{instance}}'),
             panel('Missing Expected Targets', f'dingofs:expected_target_missing{{cluster=~"$cluster"}}', kind='table'),
         ],
     )
@@ -184,9 +242,13 @@ def main():
         'p0-client.json',
         'dingofs-p0-client',
         'DingoFS 5.3 / Client & Write Path',
-        '**客户端 VFS 与四段写路径**。所有 28 类 VFS 操作均基于最终 Status 自动判定成功/失败，彻底消除提前 return 漏记失败问题；'
-        '合成业务探针（`.dingofs_obs_probe`）已单独分流，不污染用户延迟和错误率。',
+        '**客户端 VFS、读写吞吐与四段写路径**。所有 28 类 VFS 操作均基于最终 Status 自动判定成功/失败，彻底消除提前 return 漏记失败问题；'
+        '合成业务探针（`.dingofs_obs_probe`）已单独分流，不污染用户延迟和错误率；底部附关键运行时参数表。',
         [
+            panel('Client User Throughput (Read vs Write)', [
+                (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"read\"")})', 'read'),
+                (f'sum by (cluster) ({rate("dingofs_client_io_bytes_total", "op=\"write\"")})', 'write'),
+            ], 'Bps', 'Successful user VFS bytes excluding isolated probes.', overrides=rw_overrides),
             panel('User VFS Operations QPS by Op & Result', f'sum by (op, result) ({rate("dingofs_client_op_total")})', 'ops', legend='{{op}} [{{result}}]', links=client_detail_link),
             panel('User VFS Error Rate by Error Code', f'sum by (op, code) ({rate("dingofs_client_op_errors_total")})', 'ops', 'Bounded error enum (ENAMETOOLONG / ENOENT / EIO etc.), capturing all early returns.', legend='{{op}} {{code}}'),
             panel('User VFS Latency P50 / P95 / P99 (Read / Write / Lookup)', [
@@ -212,6 +274,7 @@ def main():
                 (rate('vfs_write_pressure_event_num'), '{{instance}} write_pressure/s'),
                 (rate('vfs_read_backpressure_num'), '{{instance}} read_backpressure/s'),
             ]),
+            config_table_panel('dingo-client Runtime Config (Key Flags)', component='client', description='Curated non-secret operational flags from client /flags. Full flags at obs_gateway /config.'),
         ],
     )
 
@@ -274,6 +337,7 @@ def main():
             ]),
             panel('Local Disk Cache Used Bytes & Full Flags', f'{{__name__=~"dingofs_disk_cache_[0-9]+_used_bytes",{SELECT}}}', 'bytes', legend='{{instance}} {{__name__}}'),
             panel('Remote Cache Conditional Hit Ratio', f'{rate("dingofs_remote_cache_hit_count")} / clamp_min({rate("dingofs_remote_cache_hit_count")} + {rate("dingofs_remote_cache_miss_count")}, 1e-6)', 'percentunit', 'Conditional remote cache hit ratio during remote lookups.'),
+            config_table_panel('dingo-cache Runtime Config (Key Flags)', component='cache', description='Curated non-secret operational flags from cache /flags. Full flags at obs_gateway /config.'),
         ],
     )
 
@@ -389,6 +453,31 @@ def main():
             panel('Scrape Duration & Scraped Samples', [
                 (raw('scrape_duration_seconds'), '{{job}} {{instance}} dur_s'),
             ], 's'),
+        ],
+    )
+
+    # 9. Runtime Config & Drift
+    finish(
+        'config.json',
+        'dingofs-p0-config',
+        'DingoFS 5.3 / Runtime Config & Drift',
+        '**运行时关键参数与跨节点漂移检查**。白名单高价值参数定期采集自 `client / cache / mds` 的 `/flags?console=1`，'
+        '所有 AK / SK / secret / token / password 已强制过滤或脱敏，无需登录服务器即可直接对比。'
+        ' | **[打开全量可搜索配置浏览器 (/config)](http://10.220.72.100:38103/config)**',
+        [
+            config_table_panel(
+                'Cross-Node Config Drift Detector',
+                expr_override='count by (cluster, component, key) (count by (cluster, component, key, value) (dingofs_runtime_config_info{cluster=~"$cluster"})) > 1',
+                description='Shows any parameter whose active value differs across nodes of the same component.',
+            ),
+            config_table_panel(
+                'Non-Default Tuned Parameters (All Components)',
+                expr_override='dingofs_runtime_config_info{cluster=~"$cluster",is_default="false"}',
+                description='All whitelisted flags explicitly overridden away from their compiled default.',
+            ),
+            config_table_panel('dingo-client Core Runtime Configuration', component='client'),
+            config_table_panel('dingo-cache Core Runtime Configuration', component='cache'),
+            config_table_panel('dingo-mds Core Runtime Configuration', component='mds'),
         ],
     )
 

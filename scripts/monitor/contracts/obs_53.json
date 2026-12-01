@@ -2,7 +2,7 @@
   "schema_version": 2,
   "phase": "5.3",
   "p0_audit_fixes": ["A1", "A2", "A3", "A4", "A5"],
-  "endpoints": ["/metrics", "/obs/client_detail", "/brpc_metrics", "/vars"],
+  "endpoints": ["/metrics", "/obs/client_detail", "/brpc_metrics", "/vars", "/config", "/api/config"],
   "identity": {
     "target_labels": ["cluster", "component", "node", "job"],
     "client_fs_id": "Verified mount-discovery fs_id",
@@ -111,6 +111,12 @@
       "type": "gauge",
       "labels": ["cluster", "fs_id", "step"],
       "boundary": "Isolated synthetic create/write/fsync/read/verify business SLI probe"
+    },
+    {
+      "name": "dingofs_runtime_config_info",
+      "type": "gauge",
+      "labels": ["cluster", "component", "node", "instance", "category", "key", "value", "is_default"],
+      "boundary": "Whitelisted non-secret operational gflags from client/cache/mds; secrets strictly omitted"
     }
   ]
 }

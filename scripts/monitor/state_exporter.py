@@ -21,6 +21,7 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtime_config  # noqa: E402
 import target_json  # noqa: E402
 
 LOG = logging.getLogger('dingofs.state_exporter')
@@ -141,11 +142,12 @@ def bounded_walk_dirs(mount_path, tracked_dirs):
 
 
 class StateAndProbeExporter:
-    def __init__(self, cluster='default', inventory_path=None, mdsaddr=None,
+    def __init__(self, cluster='default', inventory_path=None, targets_path=None, mdsaddr=None,
                  mount_path=None, fs_id='1', dirstats_dirs='/,/hot,/warm,/cold,/writes',
-                 tool='dingo', runner=subprocess.run, probe_bytes=65536):
+                 tool='dingo', runner=subprocess.run, probe_bytes=65536, flags_fetcher=None):
         self.cluster = cluster
         self.inventory_path = Path(inventory_path) if inventory_path else None
+        self.targets_path = Path(targets_path) if targets_path else None
         self.mdsaddr = mdsaddr
         self.mount_path = Path(mount_path) if mount_path else None
         self.default_fs_id = str(fs_id)
@@ -153,12 +155,14 @@ class StateAndProbeExporter:
         self.tool = tool
         self.runner = runner
         self.probe_bytes = probe_bytes
+        self.flags_fetcher = flags_fetcher or runtime_config.fetch_target_flags
 
         self.lock = threading.Lock()
         self.expected = []
         self.fs_metrics = []
         self.dir_metrics = []
-        self.collector_ok = {'inventory': 0, 'fs_quota': 0, 'dirstats': 0, 'probe': 0}
+        self.config_rows = []
+        self.collector_ok = {'inventory': 0, 'fs_quota': 0, 'dirstats': 0, 'probe': 0, 'runtime_config': 0}
         self.probe_steps = {'create': 0, 'write_fsync': 0, 'read_verify': 0, 'cleanup': 0, 'overall': 0}
         self.probe_durations = {k: 0.0 for k in self.probe_steps}
         self.probe_last_success_ts = 0.0
@@ -343,10 +347,46 @@ class StateAndProbeExporter:
             if steps['overall'] == 1:
                 self.probe_last_success_ts = time.time()
 
+    def refresh_runtime_config(self):
+        if self.targets_path is None:
+            with self.lock:
+                self.config_rows = []
+                self.collector_ok['runtime_config'] = 1
+            return
+        rows = []
+        all_ok = True
+        try:
+            entries = runtime_config.load_targets_for_config(self.targets_path)
+        except Exception as err:
+            LOG.warning('failed to read targets for runtime config %s: %s', self.targets_path, err)
+            with self.lock:
+                self.collector_ok['runtime_config'] = 0
+            return
+        for entry in entries:
+            try:
+                parsed = self.flags_fetcher(entry['target'])
+                for item in runtime_config.filter_whitelisted_flags(entry['component'], parsed):
+                    rows.append({
+                        'component': entry['component'],
+                        'node': entry['node'],
+                        'instance': entry['target'],
+                        'category': item['category'],
+                        'key': item['key'],
+                        'value': item['value'],
+                        'is_default': 'true' if item['is_default'] else 'false',
+                    })
+            except Exception as err:
+                all_ok = False
+                LOG.warning('failed fetching /flags from %s (%s): %s', entry['target'], entry['component'], err)
+        with self.lock:
+            self.config_rows = rows
+            self.collector_ok['runtime_config'] = 1 if (all_ok and (bool(rows) or not entries)) else 0
+
     def refresh_once(self):
         self.refresh_inventory()
         self.refresh_fs_and_dirstats()
         self.run_probe()
+        self.refresh_runtime_config()
 
     def metrics(self):
         lines = []
@@ -359,6 +399,7 @@ class StateAndProbeExporter:
             expected = list(self.expected)
             fs_rows = list(self.fs_metrics)
             dir_rows = list(self.dir_metrics)
+            cfg_rows = list(self.config_rows)
             coll_ok = dict(self.collector_ok)
             p_steps = dict(self.probe_steps)
             p_durs = dict(self.probe_durations)
@@ -409,6 +450,20 @@ class StateAndProbeExporter:
         for step, dur_val in sorted(p_durs.items()):
             lines.append(prom_line('dingofs_probe_duration_seconds', {'cluster': self.cluster, 'fs_id': fid, 'step': step}, f'{dur_val:.6f}'))
 
+        if cfg_rows:
+            header('dingofs_runtime_config_info', 'Whitelisted non-secret runtime bRPC configuration flags across client/cache/mds targets.', 'gauge')
+            for r in cfg_rows:
+                lines.append(prom_line('dingofs_runtime_config_info', {
+                    'cluster': self.cluster,
+                    'component': r['component'],
+                    'node': r['node'],
+                    'instance': r['instance'],
+                    'category': r['category'],
+                    'key': r['key'],
+                    'value': r['value'],
+                    'is_default': r['is_default'],
+                }, 1))
+
         header('dingofs_probe_last_success_timestamp_seconds', 'Unix timestamp of last successful synthetic business probe.', 'gauge')
         lines.append(prom_line('dingofs_probe_last_success_timestamp_seconds', {'cluster': self.cluster, 'fs_id': fid}, f'{p_ts:.3f}'))
 
@@ -443,6 +498,7 @@ def main():
     parser.add_argument('--listen', default='127.0.0.1:19102')
     parser.add_argument('--cluster', default='default')
     parser.add_argument('--inventory-path')
+    parser.add_argument('--targets-path')
     parser.add_argument('--mdsaddr')
     parser.add_argument('--mount-path')
     parser.add_argument('--fs-id', default='1')
@@ -455,6 +511,7 @@ def main():
     exporter = StateAndProbeExporter(
         cluster=args.cluster,
         inventory_path=args.inventory_path,
+        targets_path=args.targets_path,
         mdsaddr=args.mdsaddr,
         mount_path=args.mount_path,
         fs_id=args.fs_id,
